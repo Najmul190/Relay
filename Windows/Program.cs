@@ -133,8 +133,8 @@ static class Program
         });
         menu.Items.Add("Copy latest received text",null,(_,_)=>Attempt(()=>{
             var file=new DirectoryInfo(inbox).GetFiles("*.txt").OrderByDescending(f=>f.LastWriteTimeUtc).FirstOrDefault();
-            if(file==null || file.Length>1024*1024) throw new Exception("No recent text file under 1 MB.");
-            Clipboard.SetText(File.ReadAllText(file.FullName));
+            if(file==null) throw new InvalidOperationException("No received text files yet.");
+            Clipboard.SetText(ReceivedText.Read(file.FullName));
         }));
         menu.Items.Add("Send clipboard text",null,(_,_)=>Attempt(()=>{
             if(!Clipboard.ContainsText()) throw new Exception("Copy text or a link first.");

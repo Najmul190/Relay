@@ -24,16 +24,19 @@ sealed class TransferWindow : Form
     readonly Button retry = new() { Text = "Retry selected", AutoSize = true };
     readonly Button recover = new() { Text = "Save local copy…", AutoSize = true, Visible = false };
     readonly Button reveal = new() { Text = "Show in Explorer", AutoSize = true, Visible = false };
+    readonly Button copyText = new() { Text = "Copy text", AutoSize = true, Visible = false };
     readonly Label title = new() { Text = "Relay", AutoSize = true };
     TrustedPhone[] devices = [];
     bool copying;
     bool hasHistory;
     bool refreshing;
 
-    public TransferWindow(Hub hub, Action<IWin32Window> managePhones, Action<string>? showInExplorer = null)
+    public TransferWindow(Hub hub, Action<IWin32Window> managePhones, Action<string>? showInExplorer = null,
+        Action<string>? setClipboardText = null)
     {
         this.hub = hub;
         Action<string> revealFile = showInExplorer ?? SelectInExplorer;
+        Action<string> writeClipboard = setClipboardText ?? Clipboard.SetText;
         Text = "Relay";
         ClientSize = new Size(710, 470);
         MinimumSize = new Size(520, 360);
@@ -65,6 +68,7 @@ sealed class TransferWindow : Form
         footer.Controls.Add(retry);
         footer.Controls.Add(recover);
         footer.Controls.Add(reveal);
+        footer.Controls.Add(copyText);
         footer.Controls.Add(clear);
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(connection, 0, 1);
@@ -89,6 +93,7 @@ sealed class TransferWindow : Form
         };
         open.Click += (_, _) => OpenInbox();
         reveal.Click += (_, _) => OpenSelection(revealFile);
+        copyText.Click += (_, _) => CopySelectedText(writeClipboard);
         transfers.SelectedIndexChanged += (_, _) =>
         {
             if (refreshing) return;
@@ -100,9 +105,16 @@ sealed class TransferWindow : Form
         transfers.DoubleClick += (_, _) => OpenSelection(revealFile);
         transfers.KeyDown += (_, e) =>
         {
-            if (e.KeyCode != Keys.Enter) return;
-            e.SuppressKeyPress = true;
-            OpenSelection(revealFile);
+            if (e.KeyData == (Keys.Control | Keys.C) && Selection is string path && ReceivedText.IsTextFile(path))
+            {
+                e.SuppressKeyPress = true;
+                CopySelectedText(writeClipboard);
+            }
+            else if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                OpenSelection(revealFile);
+            }
         };
         cancel.Click += (_, _) =>
         {
@@ -212,6 +224,7 @@ sealed class TransferWindow : Form
         recover.Visible = Selection is UndeliveredCopy;
         recover.Enabled = !copying && recover.Visible;
         reveal.Visible = Selection is string;
+        copyText.Visible = Selection is string path && ReceivedText.IsTextFile(path);
         retry.Enabled = !copying && Selection is FailedSend failure &&
             devices.Any(phone => phone.Id == failure.PhoneId && phone.CanReceiveFromPc);
         clear.Enabled = !copying && hasHistory;
@@ -377,6 +390,22 @@ sealed class TransferWindow : Form
         string action = phone == null ? "The original iPhone is no longer paired. Source" :
             phone.CanReceiveFromPc ? "Retry reads the source at" : "Receiving is disabled for this iPhone. Source";
         feedback.Text = $"{failure.Reason} {action} {failure.Source}";
+    }
+
+    void CopySelectedText(Action<string> writeClipboard)
+    {
+        if (Selection is not string path || !ReceivedText.IsTextFile(path)) return;
+        try
+        {
+            writeClipboard(ReceivedText.Read(path));
+            feedback.Text = $"Copied text from {Path.GetFileName(path)}.";
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            RefreshTransfers();
+            feedback.Text = "That file has moved or been deleted.";
+        }
+        catch (Exception error) { feedback.Text = error.Message; }
     }
 
     async Task RetrySend(FailedSend failure)

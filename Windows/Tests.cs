@@ -14,10 +14,12 @@ static class Tests
             var hub = new Hub(Path.Combine(root.FullName, "profile"), Path.Combine(root.FullName, "inbox"));
             File.WriteAllText(Path.Combine(hub.Root, "phone"), Hub.Digest(new string('a', 64)));
             var received = Path.Combine(hub.Inbox, "Received, résumé.txt");
-            File.WriteAllText(received, "Ready");
+            const string receivedText = "Résumé from Relay\r\n";
+            File.WriteAllText(received, receivedText);
             hub.Enqueue(received, hub.Phones().Single());
             var revealed = new List<string>();
-            using var window = new TransferWindow(hub, _ => throw new InvalidOperationException("Already paired"), revealed.Add);
+            var copied = new List<string>();
+            using var window = new TransferWindow(hub, _ => throw new InvalidOperationException("Already paired"), revealed.Add, copied.Add);
             window.Show();
             var list = window.Controls[0].Controls.OfType<ListView>().Single();
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Waiting" ||
@@ -41,10 +43,27 @@ static class Tests
             var moved = Path.Combine(hub.Inbox, "Moved.txt");
             File.WriteAllText(moved, "Moved");
             window.RefreshTransfers();
+            var copy = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Copy text");
+            copy.PerformClick();
+            if (copied.Count != 1 || copied[0] != receivedText)
+                throw new InvalidOperationException("Copy text should preserve the selected note, even when a newer note has arrived.");
+
+            var large = Path.Combine(hub.Inbox, "Large.txt");
+            using (var textFile = File.Create(large)) textFile.SetLength(1024 * 1024 + 1);
+            window.RefreshTransfers();
+            list.Items.Cast<ListViewItem>().Single(row => Equals(row.Tag, large)).Selected = true;
+            copy.PerformClick();
+            if (copied.Count != 1 || !window.Controls[0].Controls.OfType<Label>()
+                .Any(label => label.Text == "Use Explorer to open text files larger than 1 MB."))
+                throw new InvalidOperationException("An oversized note should leave the clipboard alone and show how to open it.");
+            File.Delete(large);
+            window.RefreshTransfers();
+
             list.Items.Cast<ListViewItem>().Single(row => Equals(row.Tag, moved)).Selected = true;
             File.Delete(moved);
             reveal.PerformClick();
-            if (revealed.Count != 1 || reveal.Visible || list.Items.Count != 2 ||
+            if (revealed.Count != 1 || reveal.Visible || copy.Visible || list.Items.Count != 2 ||
                 !window.Controls[0].Controls.OfType<Label>().Any(label => label.Text == "That file has moved or been deleted."))
                 throw new InvalidOperationException("A missing file should be removed from the list without opening Explorer.");
 
