@@ -2,30 +2,21 @@ import UIKit
 import UniformTypeIdentifiers
 
 final class ShareViewController: UIViewController {
-    private let status = UILabel()
-    private let close = UIButton(type: .system)
+    private let transferView = ShareTransferView(frame: .zero)
+    private var close: UIButton { transferView.action }
     private var started = false
     private var transferTask: Task<Void, Never>?
+    override func loadView() { view = transferView }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        status.text = "Preparing transfer…"
-        status.textAlignment = .center
-        status.numberOfLines = 0
-        close.setTitle("Cancel transfer",for:.normal)
-        close.addTarget(self,action:#selector(closePressed),for:.touchUpInside)
-        let stack = UIStackView(arrangedSubviews:[status,close])
-        stack.axis = .vertical; stack.spacing = 24
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([stack.centerYAnchor.constraint(equalTo:view.centerYAnchor),
-            stack.centerXAnchor.constraint(equalTo:view.centerXAnchor),stack.widthAnchor.constraint(equalTo:view.widthAnchor,multiplier:0.85)])
+        close.addTarget(self, action: #selector(closePressed), for: .touchUpInside)
     }
     @objc private func closePressed() {
         if let transferTask {
             transferTask.cancel()
             close.isEnabled = false
-            status.text = "Stopping…"
+            transferView.showMessage("Stopping…")
         } else {
             extensionContext?.completeRequest(returningItems: nil)
         }
@@ -38,7 +29,7 @@ final class ShareViewController: UIViewController {
             defer {
                 transferTask = nil
                 close.isEnabled = true
-                close.setTitle("Close", for: .normal)
+                close.configuration?.title = "Close"
             }
             do {
                 let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
@@ -47,27 +38,27 @@ final class ShareViewController: UIViewController {
                 let client = try await Transfer.connect(saved, preferredAddress: saved.rememberedAddress())
                 defer { try? saved.rememberVerifiedAddress(client.peer.host) }
                 try await sendBatch(providers, name: { $0.suggestedName }) { provider, position in
-                    self.status.text = "Preparing item \(position) of \(providers.count)…"
+                    self.transferView.showMessage("Preparing item \(position) of \(providers.count)…")
                     try await withUploadStaging { folder in
                         let url = try await self.stage(provider, in: folder)
                         try await client.send(url, onReconnect: {
-                            self.status.text = "Reconnecting to your PC…"
+                            self.transferView.showMessage("Reconnecting to your PC…")
                         }, onPreparationProgress: { progress in
-                            let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
-                            self.status.text = "Checking \(progress.name) · \(percent)%"
+                            self.transferView.showProgress(name: progress.name, completed: progress.completed,
+                                                           total: progress.total, checking: true)
                         }) { progress in
-                            let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
-                            self.status.text = "\(progress.name) · \(percent)%"
+                            self.transferView.showProgress(name: progress.name, completed: progress.completed,
+                                                           total: progress.total, checking: false)
                         }
                     }
                 }
-                status.text = providers.count == 1 ? "Saved on PC" : "Saved \(providers.count) items on PC"
+                transferView.showMessage(providers.count == 1 ? "Saved on PC" : "Saved \(providers.count) items on PC")
                 close.isEnabled = false
                 try await Task.sleep(for: .milliseconds(600))
                 extensionContext?.completeRequest(returningItems: nil)
             } catch is CancellationError {
-                status.text = "Transfer stopped."
-            } catch { status.text = error.localizedDescription }
+                transferView.showMessage("Transfer stopped.")
+            } catch { transferView.showMessage(error.localizedDescription) }
         }
     }
     func stage(_ provider:NSItemProvider,in dir:URL) async throws -> URL {

@@ -87,6 +87,7 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources:
+      - path: Share/ShareTransferView.swift
       - path: Tests
         excludes: [RelayInteropFixture.json]
       - path: Tests/RelayInteropFixture.json
