@@ -12,16 +12,37 @@ struct Failure: LocalizedError {
     var errorDescription: String? { message }
 }
 
-func downloadFailure(_ error: Error) -> Error {
-    let storageError = error as NSError
-    let underlying = storageError.userInfo[NSUnderlyingErrorKey] as? NSError
-    let outOfSpace = [storageError, underlying].compactMap { $0 }.contains { cause in
-        (cause.domain == NSCocoaErrorDomain && cause.code == CocoaError.fileWriteOutOfSpace.rawValue) ||
-        (cause.domain == NSPOSIXErrorDomain && (cause.code == Int(ENOSPC) || cause.code == Int(EDQUOT)))
+private func isOutOfStorage(_ error: Error) -> Bool {
+    var current: NSError? = error as NSError
+    var visited: Set<ObjectIdentifier> = []
+    while let cause = current, visited.insert(ObjectIdentifier(cause)).inserted {
+        if (cause.domain == NSCocoaErrorDomain && cause.code == CocoaError.fileWriteOutOfSpace.rawValue) ||
+            (cause.domain == NSPOSIXErrorDomain && (cause.code == Int(ENOSPC) || cause.code == Int(EDQUOT))) {
+            return true
+        }
+        current = cause.userInfo[NSUnderlyingErrorKey] as? NSError
     }
-    return outOfSpace
+    return false
+}
+
+func downloadFailure(_ error: Error) -> Error {
+    isOutOfStorage(error)
         ? Failure("This iPhone ran out of storage space. Free some space, then tap Check for deliveries to resume.")
         : error
+}
+
+@MainActor
+func withUploadStaging(_ action: @MainActor (URL) async throws -> Void) async throws {
+    try Task.checkCancellation()
+    let manager = FileManager.default
+    let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    do {
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: directory) }
+        try await action(directory)
+    } catch let error where isOutOfStorage(error) {
+        throw Failure("This iPhone ran out of storage space while preparing the upload. Free some space on this iPhone and try sending again.")
+    }
 }
 
 func windowsUploadName(_ original: String) -> String {

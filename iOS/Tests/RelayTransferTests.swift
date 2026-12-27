@@ -477,6 +477,37 @@ final class RelayTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testFullIPhoneStorageCleansTemporaryUploadsAndKeepsTheBatchCount() async {
+        let diskFull = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+        let copyError = NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue,
+                                userInfo: [NSUnderlyingErrorKey: diskFull])
+        let providerError = NSError(domain: "RelayTestProvider", code: -1,
+                                    userInfo: [NSUnderlyingErrorKey: copyError])
+        var folders: [URL] = []
+        do {
+            try await sendBatch(["Note.txt", "Video.mov", "Next.jpg"], name: { $0 }) { name, position in
+                try await withUploadStaging { folder in
+                    folders.append(folder)
+                    try Data("Fixture".utf8).write(to: folder.appendingPathComponent(name))
+                    if position == 2 { throw providerError }
+                }
+            }
+            XCTFail("Low storage should stop the remaining uploads.")
+        } catch let interruption as BatchSendInterruption {
+            XCTAssertEqual(interruption.confirmed, 1)
+            XCTAssertEqual(interruption.itemName, "Video.mov")
+            XCTAssertFalse(interruption.wasCancelled)
+            XCTAssertTrue(interruption.localizedDescription.contains("Free some space on this iPhone"))
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        XCTAssertEqual(folders.count, 2)
+        for folder in folders {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        }
+    }
+
+    @MainActor
     func testOverlongPartialRestartsAndSavesVerifiedContents() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let inbox = root.appendingPathComponent("inbox")

@@ -48,19 +48,17 @@ final class ShareViewController: UIViewController {
                 defer { try? saved.rememberVerifiedAddress(client.peer.host) }
                 try await sendBatch(providers, name: { $0.suggestedName }) { provider, position in
                     self.status.text = "Preparing item \(position) of \(providers.count)…"
-                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-                    defer { try? FileManager.default.removeItem(at:dir) }
-                    let url = try await stage(provider,in:dir)
-                    try Task.checkCancellation()
-                    try await client.send(url, onReconnect: {
-                        self.status.text = "Reconnecting to your PC…"
-                    }, onPreparationProgress: { progress in
-                        let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
-                        self.status.text = "Checking \(progress.name) · \(percent)%"
-                    }) { progress in
-                        let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
-                        self.status.text = "\(progress.name) · \(percent)%"
+                    try await withUploadStaging { folder in
+                        let url = try await self.stage(provider, in: folder)
+                        try await client.send(url, onReconnect: {
+                            self.status.text = "Reconnecting to your PC…"
+                        }, onPreparationProgress: { progress in
+                            let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
+                            self.status.text = "Checking \(progress.name) · \(percent)%"
+                        }) { progress in
+                            let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
+                            self.status.text = "\(progress.name) · \(percent)%"
+                        }
                     }
                 }
                 status.text = providers.count == 1 ? "Saved on PC" : "Saved \(providers.count) items on PC"

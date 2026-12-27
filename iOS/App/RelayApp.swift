@@ -107,15 +107,14 @@ struct Home: View {
             return
         }
         run {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: folder) }
-            let file = folder.appendingPathComponent("Clipboard.txt")
-            try text.write(to: file, atomically: true, encoding: .utf8)
-            let client = try await connectedPC()
-            defer { try? rememberAddress(client.peer) }
-            try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
-                                  progress: progress)
+            try await withUploadStaging { folder in
+                let file = folder.appendingPathComponent("Clipboard.txt")
+                try text.write(to: file, atomically: true, encoding: .utf8)
+                let client = try await connectedPC()
+                defer { try? rememberAddress(client.peer) }
+                try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
+                                      progress: progress)
+            }
             return "Clipboard text sent to PC"
         }
     }
@@ -146,13 +145,11 @@ struct Home: View {
             try await sendBatch(providers, name: { $0.suggestedName }) { provider, position in
                 latestProgress = nil
                 message = "Importing \(position) of \(providers.count) from Photos…"
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                defer { try? FileManager.default.removeItem(at: dir) }
-                let file = try await stageMedia(provider, in: dir)
-                try Task.checkCancellation()
-                try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
-                                      progress: progress)
+                try await withUploadStaging { folder in
+                    let file = try await stageMedia(provider, in: folder)
+                    try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
+                                          progress: progress)
+                }
             }
             return "Sent \(providers.count) to PC"
         }
