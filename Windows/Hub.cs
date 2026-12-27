@@ -863,13 +863,15 @@ class Hub
 
         app.MapGet("/health", () => Results.Text("ok"));
 
-        app.MapGet("/events", async (HttpContext c) =>
+        app.MapGet("/events", async (HttpContext c, IHostApplicationLifetime lifetime) =>
         {
+            using var stopLinked = CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted, lifetime.ApplicationStopping);
+            var ct = stopLinked.Token;
             var owner = c.Items["owner"]!.ToString()!;
             c.Response.Headers.ContentType = "text/event-stream";
             c.Response.Headers.CacheControl = "no-cache";
-            await c.Response.WriteAsync(": connected\n\n", c.RequestAborted);
-            await c.Response.Body.FlushAsync(c.RequestAborted);
+            await c.Response.WriteAsync(": connected\n\n", ct);
+            await c.Response.Body.FlushAsync(ct);
 
             var subId = Guid.NewGuid();
             var channel = Channel.CreateBounded<string>(new BoundedChannelOptions(16) { FullMode = BoundedChannelFullMode.DropOldest });
@@ -877,9 +879,9 @@ class Hub
             ownerSubs[subId] = channel;
             try
             {
-                while (!c.RequestAborted.IsCancellationRequested)
+                while (!ct.IsCancellationRequested)
                 {
-                    using var pingTimeout = CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted);
+                    using var pingTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     pingTimeout.CancelAfter(TimeSpan.FromSeconds(20));
                     try
                     {
@@ -887,16 +889,16 @@ class Hub
                         {
                             while (channel.Reader.TryRead(out var evt))
                             {
-                                await c.Response.WriteAsync($"event: {evt}\ndata: refresh\n\n", c.RequestAborted);
-                                await c.Response.Body.FlushAsync(c.RequestAborted);
+                                await c.Response.WriteAsync($"event: {evt}\ndata: refresh\n\n", ct);
+                                await c.Response.Body.FlushAsync(ct);
                             }
                         }
                         else break;
                     }
-                    catch (OperationCanceledException) when (!c.RequestAborted.IsCancellationRequested)
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
-                        await c.Response.WriteAsync(": ping\n\n", c.RequestAborted);
-                        await c.Response.Body.FlushAsync(c.RequestAborted);
+                        await c.Response.WriteAsync(": ping\n\n", ct);
+                        await c.Response.Body.FlushAsync(ct);
                     }
                 }
             }

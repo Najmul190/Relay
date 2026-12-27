@@ -210,14 +210,32 @@ static class Program
         var wpfApp = new WpfApp { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
         RelayWindow? window = null;
         GlobalHotkeyManager? hotkeyManager = null;
+        NotifyIcon? tray = null;
+        ContextMenuStrip? menu = null;
+        var stopCts = new CancellationTokenSource();
+        int quitting = 0;
 
         void Quit()
         {
-            wpfApp.Dispatcher.Invoke(() =>
+            if (Interlocked.Exchange(ref quitting, 1) != 0) return;
+            // BeginInvoke lets WinForms ContextMenuStrip finish dismissing before tearing down the WPF loop.
+            wpfApp.Dispatcher.BeginInvoke(() =>
             {
-                window?.PrepareForShutdown();
-                window?.Close();
-                wpfApp.Shutdown();
+                try { stopCts.Cancel(); } catch { }
+                try { hotkeyManager?.Dispose(); } catch { }
+                try
+                {
+                    if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
+                    menu?.Dispose();
+                    menu = null;
+                }
+                catch { }
+                try { window?.PrepareForShutdown(); } catch { }
+                foreach (var w in wpfApp.Windows.OfType<System.Windows.Window>().ToArray())
+                {
+                    try { w.Close(); } catch { }
+                }
+                wpfApp.Shutdown(0);
             });
         }
 
@@ -225,6 +243,7 @@ static class Program
         {
             wpfApp.Dispatcher.BeginInvoke(() =>
             {
+                if (Volatile.Read(ref quitting) != 0) return;
                 window ??= new RelayWindow(hub, settings, receiverController, hotkeyManager!, Quit);
                 window.ShowAndFocus();
             });
@@ -233,7 +252,7 @@ static class Program
         hotkeyManager = new GlobalHotkeyManager(OpenWindow);
         hotkeyManager.Apply(settings);
 
-        using var tray = new NotifyIcon
+        tray = new NotifyIcon
         {
             Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
             Text = "Relay",
@@ -244,6 +263,7 @@ static class Program
         {
             try
             {
+                if (tray == null || Volatile.Read(ref quitting) != 0) return;
                 var devices = hub.ListDevices();
                 var text = !receiverController.IsRunning
                     ? "Relay · Paused"
@@ -259,7 +279,7 @@ static class Program
         hub.StateChanged += () => wpfApp.Dispatcher.BeginInvoke(UpdateTrayTooltip);
         receiverController.StateChanged += () => wpfApp.Dispatcher.BeginInvoke(UpdateTrayTooltip);
 
-        var menu = new ContextMenuStrip
+        menu = new ContextMenuStrip
         {
             Renderer = new ToolStripProfessionalRenderer(new DarkTrayColorTable()),
             BackColor = Color.FromArgb(22, 24, 25),
@@ -294,7 +314,7 @@ static class Program
                 try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{fullPath}\"") { UseShellExecute = true }); }
                 catch { }
             }
-            if (settings.NotificationsEnabled)
+            if (settings.NotificationsEnabled && tray != null)
             {
                 var subtitle = copied ? $"{name} (copied to clipboard)" : name;
                 tray.ShowBalloonTip(2500, "Saved to Relay", subtitle, ToolTipIcon.Info);
@@ -394,7 +414,6 @@ static class Program
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
         tray.DoubleClick += (_, _) => OpenWindow();
 
-        var stopCts = new CancellationTokenSource();
         new Thread(() =>
         {
             var handles = new WaitHandle[] { wakeSignal, stopCts.Token.WaitHandle };
@@ -426,7 +445,7 @@ static class Program
                                 var msg = incoming.Count == 1
                                     ? $"Queued {Path.GetFileName(incoming[0])} for iPhone."
                                     : $"Queued {incoming.Count} items for iPhone.";
-                                _ = wpfApp.Dispatcher.BeginInvoke(() => tray.ShowBalloonTip(2000, "Relay", msg, ToolTipIcon.Info));
+                                _ = wpfApp.Dispatcher.BeginInvoke(() => tray?.ShowBalloonTip(2000, "Relay", msg, ToolTipIcon.Info));
                             }
                         }
                         catch (Exception ex)
@@ -450,9 +469,17 @@ static class Program
         }
 
         wpfApp.Run();
-        hotkeyManager.Dispose();
-        stopCts.Cancel();
-        tray.Visible = false;
+        try { stopCts.Cancel(); } catch { }
+        try { hotkeyManager.Dispose(); } catch { }
+        try
+        {
+            if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
+            menu?.Dispose();
+        }
+        catch { }
+        try { Task.Run(() => receiverController.StopAsync()).Wait(TimeSpan.FromMilliseconds(1500)); } catch { }
+        try { mutex.ReleaseMutex(); } catch { }
+        Environment.Exit(0);
     }
 
     static void RunMeasure(bool warm)
