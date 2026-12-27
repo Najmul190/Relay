@@ -393,9 +393,11 @@ sealed class TransferWindow : Form
         try
         {
             devices = hub.Phones();
-            var pending = hub.PendingDeliveries();
+            var pending = hub.PendingDeliveries(out int unavailable);
             connection.Text = devices.Length == 0 ? "Pair your iPhone to start sharing over your local network."
                 : $"{devices.Length} paired · {pending.Length} waiting for pickup";
+            if (unavailable > 0)
+                connection.Text += $" · {unavailable} unavailable";
             if (!copying && feedback.Text.Length == 0 && HasReceiver)
                 feedback.Text = "Drop files or folders here to send.";
             transfers.Items.Clear();

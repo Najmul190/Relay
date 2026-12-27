@@ -84,8 +84,9 @@ static class Program
         menu.Opening += (_, _) =>
         {
             int devices = hub.Phones().Length;
+            var pending = hub.PendingDeliveries(out int unavailable);
             status.Text = devices == 0 ? "Ready to pair" :
-                $"{devices} paired · {hub.PendingCount()} pending";
+                $"{devices} paired · {pending.Length} pending" + (unavailable > 0 ? $" · {unavailable} unavailable" : "");
         };
         menu.Items.Add(new ToolStripSeparator());
         void Pair(IWin32Window? owner) => PairingWindow.Open(hub, owner);

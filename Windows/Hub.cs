@@ -93,23 +93,50 @@ class Hub
 
     public static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
-    public PendingDelivery[] PendingDeliveries()
+    public PendingDelivery[] PendingDeliveries() => PendingDeliveries(out _);
+
+    public PendingDelivery[] PendingDeliveries(out int unavailable)
     {
         lock (gate)
-            return phones.List().SelectMany(phone => PendingItems(phone.Id).Select(item => new PendingDelivery(item, phone))).ToArray();
+        {
+            unavailable = 0;
+            var deliveries = new List<PendingDelivery>();
+            foreach (var phone in phones.List())
+            {
+                var items = PendingItems(phone.Id, out int skipped);
+                unavailable += skipped;
+                deliveries.AddRange(items.Select(item => new PendingDelivery(item, phone)));
+            }
+            return deliveries.ToArray();
+        }
     }
 
-    public int PendingCount()
+    Item[] PendingItems(string owner, out int unavailable)
     {
-        lock (gate)
-            return phones.List().Sum(phone => Directory.EnumerateFiles(Queue, "*." + phone.Id + ".json").Count());
+        unavailable = 0;
+        var items = new List<Item>();
+        foreach (var path in Directory.EnumerateFiles(Queue, "*." + owner + ".json").OrderBy(File.GetCreationTimeUtc))
+        {
+            try
+            {
+                var item = JsonSerializer.Deserialize<Item>(File.ReadAllText(path));
+                if (item != null && item.Name is { Length: > 0 } name && name is not ("." or "..") &&
+                    !name.Contains('/') && !name.Contains('\0') && item.Size >= 0 &&
+                    string.Equals(Path.GetFileName(path), $"{item.Id}.{owner}.json", StringComparison.OrdinalIgnoreCase) &&
+                    new FileInfo(Path.Combine(Queue, item.Id.ToString())).Length == item.Size)
+                {
+                    items.Add(item);
+                    continue;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                // Preserve the record and any bytes so the owner can recover them.
+            }
+            unavailable++;
+        }
+        return items.ToArray();
     }
-
-    Item[] PendingItems(string owner) =>
-        Directory.GetFiles(Queue, "*." + owner + ".json")
-            .OrderBy(File.GetCreationTimeUtc)
-            .Select(path => JsonSerializer.Deserialize<Item>(File.ReadAllText(path))!)
-            .ToArray();
 
     public UndeliveredCopy[] UndeliveredCopies()
     {
@@ -479,7 +506,7 @@ class Hub
         app.MapGet("/health", () => Results.NoContent());
         app.MapGet("/queue", (HttpContext c) => {
             var owner = (string)c.Items["owner"]!;
-            lock (gate) return CheckAccess(owner, upload: false) ?? Results.Json(PendingItems(owner));
+            lock (gate) return CheckAccess(owner, upload: false) ?? Results.Json(PendingItems(owner, out _));
         });
         app.MapGet("/queue/{id:guid}",(Guid id,HttpContext c) => {
             var path=Path.Combine(Queue,id.ToString());

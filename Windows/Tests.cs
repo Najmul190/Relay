@@ -437,6 +437,7 @@ static class Tests
         Check(hub.PendingDeliveries().Length==1);
         var item=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
         Check(item.Sha256==Hub.Digest("abcdef"));
+        await TestUnavailableQueueEntries(hub, client, firstOwner, item);
         hub.SetAccess(originalPhone, PhoneAccess.SendOnly);
         Check(!File.Exists(originalTrust));
         var restricted = new Hub(hub.Root, hub.Inbox).Phones().Single();
@@ -908,6 +909,45 @@ static class Tests
             await stream.FlushAsync(timeout);
             await continuation.Task.WaitAsync(timeout);
             await stream.WriteAsync(suffix, timeout);
+        }
+    }
+
+    static async Task TestUnavailableQueueEntries(Hub hub, HttpClient client, string owner, Item healthy)
+    {
+        var unreadable = Path.Combine(hub.Queue, $"{Guid.NewGuid()}.{owner}.json");
+        var missing = new Item(Guid.NewGuid(), "Missing.txt", 1, "file");
+        var missingRecord = Path.Combine(hub.Queue, $"{missing.Id}.{owner}.json");
+        var incomplete = new Item(Guid.NewGuid(), "Incomplete.txt", 6, "file");
+        var partial = Path.Combine(hub.Queue, incomplete.Id.ToString());
+        var incompleteRecord = partial + $".{owner}.json";
+        try
+        {
+            File.WriteAllText(unreadable, "{");
+            File.WriteAllText(missingRecord, JsonSerializer.Serialize(missing));
+            File.WriteAllText(incompleteRecord, JsonSerializer.Serialize(incomplete));
+            File.WriteAllText(partial, "abc");
+
+            var pending = hub.PendingDeliveries(out int unavailable).Single();
+            if (pending.Item != healthy || unavailable != 3)
+                throw new InvalidOperationException("The Windows list should keep the healthy delivery and count the three unavailable entries.");
+            var manifest = await client.GetFromJsonAsync<Item[]>("/queue");
+            if (manifest?.Single() != healthy || await client.GetStringAsync("/queue/" + healthy.Id) != "abcdef")
+                throw new InvalidOperationException("The phone should still be able to read the healthy delivery.");
+            if (File.ReadAllText(unreadable) != "{" || File.ReadAllText(partial) != "abc" ||
+                !File.Exists(missingRecord) || !File.Exists(incompleteRecord))
+                throw new InvalidOperationException("Reading the queue should preserve unavailable entries for recovery.");
+
+            File.AppendAllText(partial, "def");
+            var restored = hub.PendingDeliveries(out unavailable);
+            if (restored.Length != 2 || unavailable != 2 || !restored.Any(delivery => delivery.Item == incomplete))
+                throw new InvalidOperationException("Restoring a staged copy should make its original delivery available again.");
+        }
+        finally
+        {
+            File.Delete(unreadable);
+            File.Delete(missingRecord);
+            File.Delete(incompleteRecord);
+            File.Delete(partial);
         }
     }
 
