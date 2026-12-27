@@ -148,9 +148,13 @@ sealed class PhoneRegistry(string root)
         {
             File.Move(registration.Path, DevicePath(id), overwrite: true);
         }
-        else if (!File.Exists(legacy) || LegacyId() == id)
+        else if (!File.Exists(legacy))
         {
-            File.Move(registration.Path, legacy, overwrite: true);
+            File.Move(registration.Path, legacy);
+        }
+        else if (LegacyId() == id)
+        {
+            File.Delete(registration.Path);
         }
         else
         {

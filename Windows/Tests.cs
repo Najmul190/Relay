@@ -32,6 +32,17 @@ static class Tests
                 window.DrawToBitmap(frame, window.Bounds with { X = 0, Y = 0 });
                 frame.Save(screenshot, System.Drawing.Imaging.ImageFormat.Png);
             }
+            var original = hub.Phones().Single();
+            hub.SetAccess(original, PhoneAccess.SendOnly);
+            window.RefreshTransfers();
+            var send = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Send files…");
+            if (send.Enabled || list.Items[0].SubItems[1].Text != "Paused")
+                throw new InvalidOperationException("A send-only phone should pause its queue and disable new sends.");
+            hub.SetAccess(original, PhoneAccess.Both);
+            window.RefreshTransfers();
+            if (!send.Enabled || list.Items[0].SubItems[1].Text != "Waiting")
+                throw new InvalidOperationException("Restoring both directions should reopen the existing queue.");
             hub.CancelDelivery(hub.PendingDeliveries().Single());
             window.RefreshTransfers();
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Received" ||
