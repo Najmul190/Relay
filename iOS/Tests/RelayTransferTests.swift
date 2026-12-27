@@ -88,6 +88,49 @@ final class RelayTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testFullPCStorageExplainsRecoveryAndKeepsTheUploadID() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder); Stub.respond(using: nil) }
+        let file = folder.appendingPathComponent(folder.lastPathComponent + ".txt")
+        try Data("abc".utf8).write(to: file)
+        let paths = OSAllocatedUnfairLock(initialState: [String]())
+        Stub.respond { request in
+            let step = paths.withLock { seen in
+                seen.append(request.url?.path ?? "")
+                return seen.count
+            }
+            switch step {
+            case 1, 3:
+                XCTAssertEqual(request.httpMethod, "GET")
+                return Reply(status: 200, data: Data((step == 1 ? "0" : "1").utf8))
+            case 2, 4:
+                XCTAssertEqual(request.httpMethod, "PUT")
+                let components = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+                let offset = components?.queryItems?.first(where: { $0.name == "offset" })?.value
+                XCTAssertEqual(offset, step == 2 ? "0" : "1")
+                return Reply(status: step == 2 ? 507 : 200)
+            default:
+                XCTFail("Unexpected request after a storage failure")
+                return Reply(status: 500)
+            }
+        }
+        let client = try transfer()
+        do {
+            try await client.send(file) { _ in }
+            XCTFail("A full PC disk should stop the upload.")
+        } catch let failure as Failure {
+            XCTAssertTrue(failure.message.contains("Free some space on Windows"))
+            XCTAssertTrue(failure.message.contains("select the same file again"))
+        }
+        try await transfer().send(file) { _ in }
+        let seen = paths.withLock { $0 }
+        XCTAssertEqual(seen.count, 4)
+        XCTAssertEqual(Set(seen).count, 1)
+        XCTAssertTrue(seen.first?.hasPrefix("/upload/") == true)
+    }
+
+    @MainActor
     func testCancellingAnUploadBatchKeepsItsConfirmedCount() async {
         let task = Task { @MainActor in
             var started: [Int] = []

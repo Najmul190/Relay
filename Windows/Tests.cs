@@ -265,6 +265,7 @@ static class Tests
         Check(hub.Phones().Single().Name == "Personal");
         await TestOffsetWaitsForAcceptedChunk(hub, client, firstOwner);
         await TestResumeAfterCancellingRequestBody(hub, client, firstOwner);
+        await TestUploadCanFinalizeAfterStorageFailure(hub, client);
         await TestOffsetsBeyondFourGiB(hub, client, firstOwner);
         for(int i=0;i<2;i++)
         {
@@ -580,6 +581,35 @@ static class Tests
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool DeviceIoControl(SafeFileHandle device, uint code, IntPtr input, uint inputSize,
         IntPtr output, uint outputSize, out uint returned, IntPtr overlapped);
+
+    static async Task TestUploadCanFinalizeAfterStorageFailure(Hub hub, HttpClient client)
+    {
+        const string name = "disk-full.txt";
+        var path = "/upload/" + Guid.NewGuid();
+        var target = $"{path}?name={name}&size=3&digest={Hub.Digest(name + "\0abc")}&offset=";
+        var saved = Path.Combine(hub.Inbox, name);
+        // Simulate the Windows error after receiving the last bytes and
+        // before committing the file without filling the runner's disk.
+        void SimulateFullDisk(ReceiveProgress _) => throw new IOException("Test disk full", unchecked((int)0x80070070));
+        hub.Receiving += SimulateFullDisk;
+        try
+        {
+            using var data = new StringContent("abc");
+            using var response = await client.PutAsync(target + "0", data);
+            if ((int)response.StatusCode != 507 || File.Exists(saved))
+                throw new InvalidOperationException("A disk-full upload must return 507 without publishing the file.");
+        }
+        finally { hub.Receiving -= SimulateFullDisk; }
+
+        if (await client.GetStringAsync(path) != "3")
+            throw new InvalidOperationException("The receiver lost accepted bytes after a storage failure.");
+        using var empty = new ByteArrayContent([]);
+        using var retry = await client.PutAsync(target + "3", empty);
+        retry.EnsureSuccessStatusCode();
+        if (await client.GetStringAsync(path) != "done" || File.ReadAllText(saved) != "abc")
+            throw new InvalidOperationException("The retry did not finalize the file with its original bytes.");
+        File.Delete(saved);
+    }
 
     static async Task TestOffsetsBeyondFourGiB(Hub hub, HttpClient client, string owner)
     {

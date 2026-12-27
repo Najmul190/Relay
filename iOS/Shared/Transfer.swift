@@ -341,6 +341,9 @@ final class Transfer {
             }
         }
         if status == 422 { throw Failure("The file changed or could not be verified. Choose it again to send a fresh copy.") }
+        if status == 507 && path.hasPrefix("/upload/") {
+            throw Failure("The PC ran out of storage space. Free some space on Windows, then select the same file again to resume.")
+        }
         guard (200...299).contains(status) else {
             throw Failure(status == 401 ? "Pairing expired or revoked. Open Pair iPhone on the PC." : "PC returned HTTP \(status).")
         }

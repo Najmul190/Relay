@@ -612,6 +612,12 @@ class Hub
             }
             return Results.Ok();
         }
+        catch (IOException error) when (unchecked((uint)error.HResult) is 0x80070027 or 0x80070070 or 0x8007050F)
+        {
+            // Windows reports a full disk or an exhausted quota through these HRESULTs.
+            // Leave the partial and any commit marker in place for the next attempt.
+            return Results.StatusCode(StatusCodes.Status507InsufficientStorage);
+        }
         finally {writer.Release();}
     }
 }
