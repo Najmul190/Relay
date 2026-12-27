@@ -97,6 +97,7 @@ final class RelayInteropTests: XCTestCase {
         try renamedPayload.write(to: renamedUpload)
         try await reopened.send(renamedUpload) { _ in }
         XCTAssertEqual(try Data(contentsOf: renamedUpload), renamedPayload)
+        try await verifyReportedDeliveryRepair(using: reopened, root: root, inbox: inbox, staging: staging)
     }
 
     private func verifyEmptyFiles(using client: Transfer, root: URL, inbox: URL, staging: URL) async throws {
@@ -164,6 +165,40 @@ final class RelayInteropTests: XCTestCase {
         XCTAssertEqual(digest, checksum.uppercased())
         let after = try await client.call("/queue")
         XCTAssertTrue(try JSONDecoder().decode([Item].self, from: after).isEmpty)
+    }
+
+    private func verifyReportedDeliveryRepair(using client: Transfer, root: URL, inbox: URL, staging: URL) async throws {
+        func request(_ name: String) async throws {
+            let file = root.appendingPathComponent(name)
+            try Data(name.utf8).write(to: file)
+            try await client.send(file) { _ in }
+        }
+
+        let verificationName = "verification-from-pc.txt"
+        let healthyName = "healthy-from-pc.txt"
+        try await request("request-verification.txt")
+        let manifest = try await client.call("/queue")
+        let queued = try JSONDecoder().decode([Item].self, from: manifest)
+        let delivery = try XCTUnwrap(queued.first { $0.name == verificationName })
+        XCTAssertEqual(Set(queued.map(\.name)), Set([verificationName, healthyName]))
+
+        var issues: [DeliveryIssue] = []
+        let collected = try await client.collect(into: inbox, staging: staging, onIssue: { issues.append($0) }) { _ in }
+        XCTAssertEqual(collected, 1)
+        XCTAssertEqual(issues, [.verificationFailed(verificationName)])
+        let destination = inbox.appendingPathComponent(verificationName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        XCTAssertEqual(try Data(contentsOf: inbox.appendingPathComponent(healthyName)), Data("healthy delivery".utf8))
+
+        // The server only performs this repair if it received the iPhone's report.
+        try await request("restore-verification.txt")
+        let repairedManifest = try await client.call("/queue")
+        XCTAssertEqual(try JSONDecoder().decode([Item].self, from: repairedManifest).map(\.id), [delivery.id])
+        let recovered = try await client.collect(into: inbox, staging: staging, onIssue: { issues.append($0) }) { _ in }
+        XCTAssertEqual(recovered, 1)
+        XCTAssertEqual(issues, [.verificationFailed(verificationName)])
+        XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
     }
 
     private func writeUpload(to url: URL, tail: Int) throws {

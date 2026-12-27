@@ -22,6 +22,7 @@
 - Refresh the queue while the Windows copy is still unavailable. Verify the iPhone preserves the partial, discards staging for cancelled deliveries, and resumes at the saved offset after the copy is restored. Check that the original queue response remains compatible with older clients.
 - Check that a download with a mismatched checksum is discarded on the iPhone while the next delivery succeeds. A later delivery check should retry the unverified file from the start.
 - Check that a verification report flags only the affected phone’s delivery as **Check copy** on Windows. Verify that restoring the staged copy clears the flag and that an older Windows build can still serve other deliveries.
+- In the hosted HTTPS run, verify that the simulator reports a same-size corrupt copy, receives the next file, and saves the repaired file from the original delivery after the PC clears the flag.
 - Check the Windows startup cleanup test. Finished staged copies should be removed once unlocked, with original files, delivery history and uncertain copies preserved.
 - Check that **Clear history** keeps receipts still needed for cleanup and reports how many remain. Once a locked copy becomes available, verify that cleanup can reclaim it and that clearing history again can remove its receipt.
 - Check the Windows HTTPS acknowledgement test with a locked staged copy. The first file should move to Sent once, the next file should still download, and cleanup should reclaim the first copy after it unlocks.
