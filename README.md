@@ -4,9 +4,9 @@ A local Windows and iPhone file transfer prototype. A Windows PC can pair with m
 
 ## Windows
 
-Extract dist/Relay-Windows.zip to a permanent folder. Run Relay.exe with the .NET 8 Desktop and ASP.NET Core runtimes installed. Allow Windows Firewall access only on your private home network. Keep your PC awake and signed in.
+Download the Windows build artifact and extract its `Relay-Windows.zip` into a permanent folder. Run Relay.exe with the .NET 8 Desktop and ASP.NET Core runtimes installed. Allow Windows Firewall access only on your private home network. Keep your PC awake and signed in.
 
-Use the [Windows migration guide](docs/windows-migration.md) to inspect and move an existing tray installation with its pairing intact. The **Build and test Windows** workflow publishes a ZIP after its transfer self-test passes.
+Use the [Windows migration guide](docs/windows-migration.md) to inspect and move an existing tray installation with its pairing intact. The **Build and test Windows** workflow publishes an unsigned preview ZIP. Maintainers can prepare a signed release using the [Windows signing guide](docs/windows-signing.md).
 
 Double-click the tray icon to see pending and received files, along with sent and cancelled deliveries. Open **Paired iPhones** to add, rename, remove or set transfer permissions for a phone. You can allow sending to the PC, receiving from the PC, or both. Turning off receiving pauses existing deliveries until you re-enable it. A response already streaming can finish. When several iPhones are paired, choose a recipient for each send. Drop files or folders into the window to queue them. Failed file and folder sends remain in history after Relay restarts. Select one to retry using its current source file and original iPhone. Dismissing a failure or clearing history leaves original files, received files and pending deliveries in place.
 
