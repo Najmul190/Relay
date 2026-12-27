@@ -619,8 +619,16 @@ final class RelayTransferTests: XCTestCase {
         let manifest = try JSONSerialization.data(withJSONObject: [firstItem, nextItem])
         let corrupt = staging.appendingPathComponent(first)
         try Data("X".utf8).write(to: corrupt)
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
         Stub.respond { request in
+            let path = request.url?.path ?? ""
+            requests.withLock { $0.append("\(request.httpMethod ?? "") \(path)") }
             if request.url?.path == "/queue" { return Reply(status: 200, data: manifest) }
+            if path == "/queue/verification-failed" {
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                return Reply(status: 404) // An older PC can still serve the batch.
+            }
             if request.url?.path == "/queue/" + first {
                 XCTAssertEqual(request.httpMethod, "GET", "An unverified file must stay in the queue.")
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=1-2")
@@ -634,6 +642,7 @@ final class RelayTransferTests: XCTestCase {
         let count = try await transfer().collect(into: inbox, staging: staging, onIssue: { issues.append($0) }) { _ in }
         XCTAssertEqual(count, 1)
         XCTAssertEqual(issues, [.verificationFailed("First.txt")])
+        XCTAssertEqual(Array(requests.withLock { $0 }.suffix(2)), ["DELETE /queue/" + next, "POST /queue/verification-failed"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: corrupt.path))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path), ["Next.txt"])
 

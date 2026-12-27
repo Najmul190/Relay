@@ -311,6 +311,11 @@ static class Tests
                 menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Show in Explorer").Available)
                 throw new InvalidOperationException("A queued delivery should offer restoration without received-file actions.");
             menu.Close();
+            File.WriteAllText(staged + $".{phone.Id}.verify", "");
+            window.RefreshTransfers();
+            var reported = list.Items.Cast<ListViewItem>().Single(row => row.Text == "From Explorer.txt");
+            if (reported.SubItems[1].Text != "Check copy" || !reported.Selected || !restore.Enabled)
+                throw new InvalidOperationException("A verification report should show on the existing row and enable restoration.");
             File.Delete(staged);
             hub.CancelDelivery(unavailableDelivery);
             window.RefreshTransfers();
@@ -584,6 +589,9 @@ static class Tests
         Check(await client.GetStringAsync("/queue")=="[]");
         Check(await client.GetStringAsync("/upload/"+recovered)=="0");
         Check((await client.GetAsync("/queue/"+item.Id)).StatusCode==HttpStatusCode.NotFound);
+        using (var foreignReport = await client.PostAsJsonAsync("/queue/verification-failed", new[] { item.Id }))
+            foreignReport.EnsureSuccessStatusCode();
+        Check(!hub.PendingDeliveries().Single(delivery => delivery.Item.Id == item.Id).VerificationReported);
         (await client.DeleteAsync("/queue/"+item.Id)).EnsureSuccessStatusCode();
         Check(hub.PendingDeliveries().Single().Phone.Id == firstOwner);
         var archiveSource = Path.Combine(root.FullName, "Folder to send");
@@ -1115,10 +1123,14 @@ static class Tests
 
             File.WriteAllText(partial, "ABCDEF");
             File.SetAttributes(partial, File.GetAttributes(partial) | FileAttributes.ReadOnly);
-            var sameSize = hub.PendingDeliveries().Single(delivery => delivery.Item == incomplete);
+            using (var report = await client.PostAsJsonAsync("/queue/verification-failed", new[] { incomplete.Id, incomplete.Id }))
+                report.EnsureSuccessStatusCode();
+            var sameSize = new Hub(hub.Root, hub.Inbox).PendingDeliveries().Single(delivery => delivery.Item == incomplete);
+            if (!sameSize.VerificationReported || hub.PendingDeliveries().Single(delivery => delivery.Item == healthy).VerificationReported)
+                throw new InvalidOperationException("Verification reports should identify only the affected delivery and survive a restart.");
             hub.RestoreDelivery(sameSize, candidate);
             if (await client.GetStringAsync("/queue/" + incomplete.Id) != "abcdef" ||
-                hub.PendingDeliveries().Single(delivery => delivery.Item.Id == incomplete.Id).Item != incomplete)
+                hub.PendingDeliveries().Single(delivery => delivery.Item.Id == incomplete.Id).VerificationReported)
                 throw new InvalidOperationException("A same-size staged copy should be replaceable without changing its delivery.");
         }
         finally

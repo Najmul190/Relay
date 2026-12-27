@@ -6,6 +6,7 @@ sealed class TransferWindow : Form
 {
     const string UnavailableHelp = "Relay can’t use the staged copy. Restore it from the original file, or cancel the delivery.";
     const string UnavailableWithoutChecksum = "Relay can’t verify a replacement for this staged copy. Cancel the delivery and send the original file again.";
+    const string VerificationHelp = "The iPhone couldn’t verify this download. Try again on the iPhone, or restore the staged copy from the original file.";
     enum TransferFilter { All, Pending, Received, History }
     sealed record ReceiveSample(ReceiveProgress Progress, long UpdatedAt);
 
@@ -149,7 +150,8 @@ sealed class TransferWindow : Form
                 feedback.Text = "This iPhone is no longer paired. Save the staged file to a folder or discard the staged copy.";
             if (!copying && Selection is PendingDelivery { IsAvailable: false } unavailable)
                 feedback.Text = unavailable.CanRestore ? UnavailableHelp : UnavailableWithoutChecksum;
-            else if (feedback.Text is UnavailableHelp or UnavailableWithoutChecksum) feedback.Text = "";
+            else if (!copying && Selection is PendingDelivery { VerificationReported: true }) feedback.Text = VerificationHelp;
+            else if (feedback.Text is UnavailableHelp or UnavailableWithoutChecksum or VerificationHelp) feedback.Text = "";
         };
         transfers.DoubleClick += (_, _) => OpenSelection(revealFile);
         transfers.KeyDown += (_, e) =>
@@ -217,7 +219,7 @@ sealed class TransferWindow : Form
         retry.Click += async (_, _) =>
         {
             if (Selection is FailedSend failure) await RetrySend(failure);
-            else if (Selection is PendingDelivery { IsAvailable: false, CanRestore: true } unavailable) await RestoreDelivery(unavailable);
+            else if (Selection is PendingDelivery { CanRestore: true } delivery) await RestoreDelivery(delivery);
         };
         recover.Click += async (_, _) =>
         {
@@ -372,7 +374,8 @@ sealed class TransferWindow : Form
         recover.Enabled = !copying && recover.Visible;
         reveal.Visible = Selection is string;
         copyText.Visible = Selection is string path && ReceivedText.IsTextFile(path);
-        bool canRestore = Selection is PendingDelivery { IsAvailable: false, CanRestore: true };
+        bool canRestore = Selection is PendingDelivery { CanRestore: true } delivery &&
+            (!delivery.IsAvailable || delivery.VerificationReported);
         retry.Text = canRestore ? "Restore from file…" : "Retry selected";
         retry.Enabled = !copying && (canRestore ||
             (Selection is FailedSend failure && devices.Any(phone => phone.Id == failure.PhoneId && phone.CanReceiveFromPc)));
@@ -484,7 +487,8 @@ sealed class TransferWindow : Form
             if (view is TransferFilter.All or TransferFilter.Pending)
             {
                 foreach (var delivery in pending.Where(delivery => MatchesName(delivery.Item.Name)))
-                    AddRow(delivery.Item.Name, !delivery.IsAvailable ? "Unavailable" : delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
+                    AddRow(delivery.Item.Name, !delivery.IsAvailable ? "Unavailable" : delivery.VerificationReported ? "Check copy" :
+                        delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
                         delivery.Phone.Name, delivery.Item.Size, "", delivery);
                 foreach (var copy in hub.UndeliveredCopies().Where(copy => MatchesName(copy.Item.Name)))
                     AddRow(copy.Item.Name, "Undelivered", "Unpaired iPhone", copy.Item.Size,
@@ -539,6 +543,7 @@ sealed class TransferWindow : Form
             UpdateActions();
             if (feedback.Text is (UnavailableHelp or UnavailableWithoutChecksum) &&
                 Selection is not PendingDelivery { IsAvailable: false }) feedback.Text = "";
+            if (feedback.Text == VerificationHelp && Selection is not PendingDelivery { VerificationReported: true }) feedback.Text = "";
         }
     }
 

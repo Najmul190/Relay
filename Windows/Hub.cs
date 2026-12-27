@@ -7,7 +7,7 @@ using System.Buffers;
 using System.Globalization;
 
 record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
-record PendingDelivery(Item Item, TrustedPhone Phone, bool IsAvailable = true)
+record PendingDelivery(Item Item, TrustedPhone Phone, bool IsAvailable = true, bool VerificationReported = false)
 {
     public bool CanRestore => Item.Sha256 is { Length: 64 } digest && digest.All(Uri.IsHexDigit);
 }
@@ -110,7 +110,8 @@ class Hub
                 var unavailableItems = includeUnavailable ? new List<Item>() : null;
                 var items = PendingItems(phone.Id, out int skipped, unavailableItems: unavailableItems);
                 unavailable += skipped;
-                deliveries.AddRange(items.Select(item => new PendingDelivery(item, phone)));
+                deliveries.AddRange(items.Select(item => new PendingDelivery(item, phone,
+                    VerificationReported: File.Exists(VerificationNotice(item.Id, phone.Id)))));
                 if (unavailableItems != null)
                     deliveries.AddRange(unavailableItems.Select(item => new PendingDelivery(item, phone, IsAvailable: false)));
             }
@@ -284,6 +285,7 @@ class Hub
                     if (readOnly && File.Exists(payload)) File.SetAttributes(payload, attributes);
                     throw;
                 }
+                ClearVerificationNotice(delivery.Item.Id, delivery.Phone.Id);
             }
         }
         finally
@@ -435,8 +437,17 @@ class Hub
                 if (File.Exists(path)) File.Move(archived, meta);
                 throw;
             }
+            ClearVerificationNotice(id, owner);
         }
         return true;
+    }
+
+    string VerificationNotice(Guid id, string owner) => Path.Combine(Queue, $"{id}.{owner}.verify");
+
+    void ClearVerificationNotice(Guid id, string owner)
+    {
+        try { File.Delete(VerificationNotice(id, owner)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
     bool WasQueued(Guid id, string owner) =>
         File.Exists(Path.Combine(Queue, $"{id}.{owner}.json")) ||
@@ -690,6 +701,24 @@ class Hub
                 var files = PendingItems(owner, out _, unavailable);
                 return Results.Json(new { files, unavailable });
             }
+        });
+        app.MapPost("/queue/verification-failed", (Guid[] ids, HttpContext c) => {
+            var owner = (string)c.Items["owner"]!;
+            bool changed = false;
+            lock (gate)
+            {
+                if (CheckAccess(owner, upload: false) is { } denied) return denied;
+                foreach (var id in ids)
+                {
+                    if (!File.Exists(Path.Combine(Queue, $"{id}.{owner}.json"))) continue;
+                    var notice = VerificationNotice(id, owner);
+                    if (File.Exists(notice)) continue;
+                    using (File.Open(notice, FileMode.CreateNew, FileAccess.Write)) { }
+                    changed = true;
+                }
+            }
+            if (changed) QueueChanged?.Invoke();
+            return Results.NoContent();
         });
         app.MapGet("/queue/{id:guid}",(Guid id,HttpContext c) => {
             var path=Path.Combine(Queue,id.ToString());

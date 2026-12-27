@@ -611,6 +611,7 @@ final class Transfer {
         if !unavailable.isEmpty { await onIssue(.unavailable(unavailable.count)) }
         let fm = FileManager.default
         var collected = 0
+        var unverified: [String] = []
         deliveries: for item in manifest.files {
             try Task.checkCancellation()
             let path = "/queue/"+item.id
@@ -664,6 +665,7 @@ final class Transfer {
                 if let expected = item.sha256, try fileDigest(partial) != expected.uppercased() {
                     try? fm.removeItem(at: marker)
                     try fm.removeItem(at: partial)
+                    unverified.append(item.id)
                     await onIssue(.verificationFailed(item.name))
                     continue deliveries
                 }
@@ -677,6 +679,12 @@ final class Transfer {
             try? fm.removeItem(at: marker)
             UserDefaults.standard.removeObject(forKey:receipt)
             collected += 1
+        }
+        if !unverified.isEmpty {
+            // A report is advisory. Older Windows builds may not accept it.
+            let report = try JSONEncoder().encode(unverified)
+            _ = try? await call("/queue/verification-failed", "POST", headers: ["Content-Type": "application/json"],
+                                body: report, timeout: 2)
         }
         return collected
     }
