@@ -14,8 +14,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
       - name: Build
@@ -24,7 +24,7 @@ jobs:
         run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test
       - name: Smoke-test the transfer window
         run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test-ui Relay-Windows.png
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Relay-Windows-UI
           path: Relay-Windows.png
@@ -50,7 +50,7 @@ jobs:
           dotnet publish Windows/Relay.csproj -c Release --no-build -o dist/Relay
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/Relay/* -DestinationPath dist/Relay-Windows.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Relay-Windows
           path: dist/Relay-Windows.zip

@@ -304,7 +304,7 @@ class Hub
             || (digest != null && !Regex.IsMatch(digest,@"\A[0-9A-Fa-f]{64}\z"))
             || size<0 || offset<0 || offset>size || request.ContentLength is not long length ||
             length>8*1024*1024 || length>size-offset) return Results.BadRequest();
-        var owner=request.HttpContext.Items["owner"]!.ToString();
+        if (request.HttpContext.Items["owner"] is not string owner) return Results.Unauthorized();
         var path=Path.Combine(Root,owner+"."+id);
         await writer.WaitAsync(request.HttpContext.RequestAborted);
         try
