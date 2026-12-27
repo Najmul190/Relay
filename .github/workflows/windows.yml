@@ -53,9 +53,19 @@ jobs:
           $tokens = $null
           $errors = $null
           $path = (Resolve-Path Windows/Inspect-RelayInstallation.ps1).Path
-          [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
-          if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
-          & $path
+          try {
+            [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count) { throw ($errors -join ' ') }
+            $report = & $path 3>&1 | Out-String
+            if ($report -notmatch 'ProfileDirectory' -or $report -notmatch '48731') {
+              throw 'The installation report omitted the profile or listener status.'
+            }
+            Write-Host $report
+          } catch {
+            $message = $_.Exception.Message -replace '[\r\n]+', ' '
+            Write-Host "::error::$message"
+            throw
+          }
       - name: Package
         shell: pwsh
         run: |

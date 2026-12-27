@@ -22,14 +22,20 @@ $processes = @(Get-Process -Name Relay -ErrorAction SilentlyContinue)
 } | Format-List
 
 $relayProcessIds = @($processes | Select-Object -ExpandProperty Id)
-$listener = @(Get-NetTCPConnection -LocalPort 48731 -State Listen -ErrorAction SilentlyContinue)
-if ($listener.Count) {
-    $listener | Select-Object LocalAddress, LocalPort, OwningProcess,
-        @{ Name = 'OwnedByRelay'; Expression = { $_.OwningProcess -in $relayProcessIds } } |
-        Format-Table -AutoSize
+try {
+    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop |
+        Where-Object LocalPort -EQ 48731)
+    if ($listeners.Count) {
+        $listeners | Select-Object LocalAddress, LocalPort, OwningProcess,
+            @{ Name = 'OwnedByRelay'; Expression = { $_.OwningProcess -in $relayProcessIds } } |
+            Format-Table -AutoSize
+    }
+    else {
+        Write-Output 'No TCP listener was found on port 48731.'
+    }
 }
-else {
-    Write-Output 'No TCP listener was found on port 48731.'
+catch {
+    Write-Warning "TCP listener inspection for port 48731 is unavailable. $($_.Exception.Message)"
 }
 
 $profiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)
@@ -37,26 +43,30 @@ if ($profiles.Count) {
     $profiles | Select-Object InterfaceAlias, NetworkCategory, IPv4Connectivity | Format-Table -AutoSize
 }
 
-$rules = @(Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -ErrorAction Stop |
-    Where-Object { $_.Program -match '(^|[\\/])Relay\.exe$' } |
-    Get-NetFirewallRule -ErrorAction Stop)
-if (!$rules.Count) {
-    Write-Output 'No active-store firewall rules tied to Relay.exe were found.'
+try {
+    $applications = @(Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -ErrorAction Stop |
+        Where-Object { $_.Program -match '(^|[\\/])Relay\.exe$' })
+    if (!$applications.Count) {
+        Write-Output 'No active-store firewall rules tied to Relay.exe were found.'
+    }
+    foreach ($application in $applications) {
+        $rule = $application | Get-NetFirewallRule -ErrorAction Stop
+        $port = $rule | Get-NetFirewallPortFilter -ErrorAction Stop
+        $address = $rule | Get-NetFirewallAddressFilter -ErrorAction Stop
+        [pscustomobject]@{
+            DisplayName = $rule.DisplayName
+            RuleName = $rule.Name
+            Program = $application.Program
+            Enabled = $rule.Enabled
+            Direction = $rule.Direction
+            Action = $rule.Action
+            Profile = $rule.Profile
+            Protocol = $port.Protocol
+            LocalPort = $port.LocalPort -join ', '
+            RemoteAddress = $address.RemoteAddress -join ', '
+        } | Format-List
+    }
 }
-foreach ($rule in $rules) {
-    $application = $rule | Get-NetFirewallApplicationFilter -ErrorAction Stop
-    $port = $rule | Get-NetFirewallPortFilter -ErrorAction Stop
-    $address = $rule | Get-NetFirewallAddressFilter -ErrorAction Stop
-    [pscustomobject]@{
-        DisplayName = $rule.DisplayName
-        RuleName = $rule.Name
-        Program = $application.Program
-        Enabled = $rule.Enabled
-        Direction = $rule.Direction
-        Action = $rule.Action
-        Profile = $rule.Profile
-        Protocol = $port.Protocol
-        LocalPort = $port.LocalPort -join ', '
-        RemoteAddress = $address.RemoteAddress -join ', '
-    } | Format-List
+catch {
+    Write-Warning "Firewall rule inspection is unavailable. $($_.Exception.Message)"
 }
