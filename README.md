@@ -1,66 +1,56 @@
+<img align="right" width="80" height="80" alt="Relay app icon" src="https://raw.githubusercontent.com/Najmul190/Relay/1a630b4e344bcb936b1c737fe1ce79a80b84de82/iOS/App/Assets.xcassets/AppIcon.appiconset/Relay.png">
+
 # Relay
 
-A local Windows and iPhone file transfer prototype. One PC pairs with one iPhone. Transfers use HTTPS on TCP 48731 with a pinned PC certificate and a random credential shared by the iPhone app and its Share Sheet extension. No account, cloud relay or external discovery service is involved in transfers.
+**Send files, photos, and clipboard text between Windows and iPhone over your local network.**
 
-## Windows
+Pair once by scanning a QR code. After that, send to your PC from the iPhone app or Share Sheet, or queue something on Windows and pick it up the next time you open Relay on your phone. Transfers stay on your LAN without a Relay account or a cloud relay.
 
-Extract dist/Relay-Windows.zip to a permanent folder. Run Relay.exe with the .NET 8 Desktop and ASP.NET Core runtimes installed. Allow Windows Firewall access only on your private home network. Keep your PC awake and signed in.
+## Try the preview
 
-Use the tray menu to enable startup and Explorer integration. This is opt-in and reversible from the same menu. Windows 11 lists the send action under Show more options. The PC queues a local copy of each file and turns folders into ZIPs. Allow space for the copies. Open Relay on your iPhone to collect them into Files → On My iPhone → Relay.
+| Platform | Download |
+| --- | --- |
+| **Windows** | Preview 84 · `Relay-Windows.zip` in the **Relay-Windows** artifact. [Windows build and results](https://github.com/Najmul190/Relay/actions/runs/52076276875) |
+| **iPhone with SideStore** | Build 97 · `Relay.ipa` in **Relay-SideStore**. Includes the Share Sheet extension. [iPhone build and results](https://github.com/Najmul190/Relay/actions/runs/52076276826) |
+| **iPhone with LiveContainer** | Build 97 · `Relay-LiveContainer.ipa` in **Relay-LiveContainer**. Runs as a standalone guest with in-app sending and receiving. [iPhone build and results](https://github.com/Najmul190/Relay/actions/runs/52076276826) |
 
-## iPhone
+Sign in to GitHub to download the artifacts. Both workflows built commit `1a630b4` and list the package SHA-256 in their summaries. On Windows, you can check any of the three packages with `Get-FileHash -Algorithm SHA256 -LiteralPath '<package path>'`. [Preview source commit](https://github.com/Najmul190/Relay/commit/1a630b4e344bcb936b1c737fe1ce79a80b84de82)
 
-The iOS 17+ client requires an iPhone with A12 or newer for QR scanning. GitHub Actions built the app and its Share Sheet extension on a hosted Mac. SideStore signing and transfers on physical devices still need testing.
+**Preview status.** Hosted Windows transfer, UI, update, and rollback checks passed, along with 40 iPhone simulator tests. The Windows ZIP is unsigned, the iPhone packages use sideloading, and physical-device acceptance and production signing are pending. GitHub Actions artifacts expire. [Release checklist](https://github.com/Najmul190/Relay/blob/codex/relay-installation/docs/release-checklist.md)
 
-1. Sign into GitHub in Safari and open the [private iPhone build](https://github.com/Najmul190/Relay/actions/runs/52039913151). Download Relay-SideStore from Artifacts and unzip it in Files. For a fresh IPA, run Build iPhone packages manually under Actions. No local Mac or Apple credentials in GitHub are needed.
-2. Install that IPA directly in SideStore and choose **Keep App Extensions**. The main app and extension need the same App Group. Free developer signing generally requires refreshing within seven days. LiveContainer guest apps cannot register a Share Sheet extension.
-3. Choose Pair iPhone in the Windows tray and select your PC's Wi-Fi or Ethernet IPv4 address. Scan the QR in Relay within three minutes. Grant local network and camera access. Keep the QR private.
-4. In Photos, Safari or Files, share an item to Relay. Keep the Share Sheet open until delivery finishes. Received files appear under Downloads/Relay on Windows.
-5. For text and links, share them as text files and use Copy latest received text on Windows. In the other direction, use Send clipboard text on Windows and Copy next to the received file on iPhone. Neither device monitors the clipboard.
+## Get started
 
-### LiveContainer testing
+1. **Start Relay on Windows.** Install the .NET 8 Desktop Runtime and ASP.NET Core Runtime, then extract the inner `Relay-Windows.zip` to a permanent folder and run `Relay.exe`. Allow firewall access for private networks. If Relay is already installed, follow the migration guide to preserve pairing, queued transfers, and received files. [.NET 8 downloads](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) · [Windows migration guide](https://github.com/Najmul190/Relay/blob/codex/relay-installation/docs/windows-migration.md)
+2. **Install Relay on iPhone.** Use iOS 17 or later. With SideStore, install `Relay.ipa` and choose **Keep App Extensions**. With LiveContainer, import the guest IPA and allow Local Network access for LiveContainer. The guest appears as **Relay · Local** and has a separate pairing. If its Files picker stalls, enable **Fix File Picker** in the guest’s settings if available.
+3. **Pair on the same network.** In the Windows tray, choose **Pair iPhone** and select the PC’s Wi-Fi or Ethernet IPv4 address. In Relay on iPhone, tap **Scan QR code** and allow camera and local network access. QR scanning requires an A12 or newer iPhone. Treat the pairing QR as a credential.
+4. **Send a file both ways.** Send from **Files** or **Photos and videos** in the iPhone app. On Windows, double-click the tray icon, then use **Send files** or drag a file into the transfer window. Open Relay on the phone to collect the delivery. Keep the PC awake and signed in.
 
-Download the Relay-LiveContainer artifact from Build iPhone packages. Extract it in Files and import the IPA into LiveContainer. The title reads “Relay · Local”. This variant uses a separate identity, keeps pairing data in its own Application Support directory and omits the inbound Share Sheet extension. Enable Local Network for LiveContainer. Use Send files to import a temporary copy or Send photos or videos to select media directly. Leave enough free space for copies of the selected files. If Open stalls in LiveContainer, long-press Relay in the guest list, open Settings and enable Fix File Picker if available. Tap a received file to export it. If you already paired a different build, keep using it unless you want to switch. Changing builds requires revoking the old pairing on Windows, which isolates any pending transfers.
+Files from iPhone land in `Downloads\Relay` on Windows. SideStore saves incoming files under **Files → On My iPhone → Relay**. In LiveContainer, open a received file in Relay to export it.
 
-## Resource usage
+## Everyday use
 
-The PC keeps a tray icon and a listening socket ready at sign-in. Windows queues the first connection while Relay starts HTTPS on the same socket. After that, the server stays loaded. The queue count refreshes on opening the menu. Transfers and notifications are event-driven. The app does not periodically scan your files or clipboard.
+- **Send to several iPhones.** Name your phones and set each one’s send and receive permissions under **Paired iPhones**. Relay keeps a separate queue for each phone.
+- **Send files and folders from Windows.** Use the tray, drag and drop, or enable startup and Explorer integration in the tray menu. On Windows 11, look under **Show more options** for the Explorer action. Relay stages a local copy and sends folders as ZIP files.
+- **Share a note or link.** On Windows, choose **Send clipboard** or press **Ctrl+Shift+V** outside filename search. On iPhone, use **Clipboard** or share directly from another app with SideStore. Relay reads the clipboard when you ask it to send. Both apps let you review a received link before opening it.
+- **Find and recover transfers.** Search received filenames on iPhone or press **Ctrl+F** in the Windows transfer window. Windows history shows sent, cancelled, and failed sends, including failed sends that you can retry from the original file.
 
-To benchmark, build Release and run `python Windows/measure.py`. This launches two short-lived tray processes on loopback with isolated temporary data. One stays idle and the other takes an authenticated 32 MiB test upload in 4 MiB chunks. The script checks every byte and reads a ten-second idle CPU sample. Private memory measures process-specific committed memory. Working set includes shared runtime and system pages.
+## Recovery and privacy
 
-## Recovery and limitations
+- **Interrupted send:** Choose the same unchanged file again to resume an iPhone upload. Use **Check for deliveries** on iPhone to resume a download. For a large photo or video, use the in-app picker to keep the file representation consistent across attempts.
+- **PC address changed:** Relay can rediscover the paired PC over Bonjour. If multicast discovery is unavailable, enter the new IPv4 address under **Connection** on the iPhone.
+- **Unavailable or damaged queued copy:** On Windows, choose **Restore from file** on the delivery and select an identical copy. Relay checks it against the recorded checksum and keeps the delivery ID so pickup can resume.
+- **Local access:** Relay authenticates paired phones, pins the PC’s HTTPS certificate on iPhone, and verifies transfer checksums between matching builds. Use Relay on a trusted local network and keep TCP `48731` off the public internet. Revoke a phone under **Paired iPhones** on Windows.
 
-- If the PC changes IP address, enter its new local IPv4 address under Connection on the phone. The saved certificate still has to match. Prefer a DHCP reservation. No automatic discovery yet.
-- If pairing fails after the PC accepts it, use Forget iPhone and pair again. Removing the PC on the phone alone does not revoke credentials on Windows.
-- Retry an interrupted upload by selecting the same unchanged file with the same name from the same app or extension. Uploads hash the file first. Downloads resume on the next collection. The Share Sheet may rename or convert media, which can prevent resume. For large files use the in-app picker. ZIP iPhone folders in Files before sending. Windows folder sends reject linked items and folders containing Relay’s private data.
-- Queued files stay on disk until acknowledged. Revocation isolates old queues but does not erase them. Partial uploads, receipts, old queues and the PC identity live under %LOCALAPPDATA%/Relay. Keep this folder private. There is no automatic cleanup or quota yet.
-- This is an early build for a trusted home LAN. Only private, link-local and loopback IPv4 clients are accepted. Do not forward the port. Startup, Explorer, camera, signing, App Group access and physical device transfers still need end-to-end verification.
+## Build and test
 
-## Developer checks
+The Windows tray app uses .NET and WinForms. The iPhone app uses SwiftUI, with a UIKit Share Sheet extension. The preview source and its build workflows are on the [development branch](https://github.com/Najmul190/Relay/tree/codex/relay-installation).
 
-Run these commands from the repository root with the .NET 8 or 9 SDK.
+From the repository root on Windows with the .NET 8 SDK:
 
-~~~powershell
+```powershell
 dotnet build Windows/Relay.csproj -c Release
 dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test
-dotnet publish Windows/Relay.csproj -c Release -o dist/Relay
-~~~
+python Windows/measure.py
+```
 
-The self-test uses an ephemeral loopback HTTPS listener and temporary storage. It covers authorization, single-use pairing, upload offsets, name collisions, path rejection, range downloads, revocation, queue isolation, ZIP delivery and acknowledgement.
-
-## First end-to-end test
-
-1. Pair two devices once, with explicit approval from the owner.
-2. Close the PC window, restart Windows and sign in.
-3. Send a photo to the PC. Verify that the sender gets a delivery confirmation only after the complete photo is saved. No repeated PIN or foreground PC window should be required.
-4. Change the sender's local IP and send another photo with the same filename. Verify that both originals survive.
-5. Revoke the sender on the PC. Verify that it can no longer send, even if it uses the same name and address.
-
-## Trust and file safety
-
-- Bind trust to a persistent device identity. Names and network addresses are only hints for finding a device.
-- Authenticate both ends and encrypt file contents and metadata in transit.
-- Let the owner review and revoke devices locally. Never silently replace a paired identity.
-- Keep incoming files inside the chosen destination. Preserve existing files and never execute a received file.
-- Show incomplete transfers separately from delivered files. Explain failures such as low disk space or an unreachable receiver on the sending device.
-
+The benchmark transfers 32 MiB over loopback and reports throughput, private memory, and ten seconds of idle CPU. The iPhone workflow builds both packages on macOS. Enable `simulator_tests` to run the UI and HTTPS integration tests. [Windows workflow](https://github.com/Najmul190/Relay/actions/workflows/windows.yml) · [iPhone workflow](https://github.com/Najmul190/Relay/actions/workflows/iphone.yml) · [Windows signing guide](https://github.com/Najmul190/Relay/blob/codex/relay-installation/docs/windows-signing.md)
