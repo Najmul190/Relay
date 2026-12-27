@@ -171,6 +171,19 @@ static class Program
             var path = Environment.ProcessPath ?? "Unavailable";
             MessageBox.Show($"Relay {version}\n\nRunning from\n{path}", "About Relay", MessageBoxButtons.OK, MessageBoxIcon.Information);
         });
+        if (!measure)
+        {
+            var firewall = menu.Items.Add("Allow Relay through Windows Firewall…");
+            async Task OfferFirewallAccess(bool automatic)
+            {
+                firewall.Enabled = false;
+                try { await LanFirewall.OfferAccess(automatic); }
+                finally { if (!firewall.IsDisposed) firewall.Enabled = true; }
+            }
+            firewall.Click += async (_, _) => await OfferFirewallAccess(false);
+            if (args.Length == 0)
+                ui.Post(async _ => await OfferFirewallAccess(true), null);
+        }
         menu.Items.Add("Quit",null,(_,_)=>FormsApp.Exit());
         tray.DoubleClick += (_, _) => Attempt(OpenTransfers);
         if (!measure && args.Length == 0) OpenTransfers();

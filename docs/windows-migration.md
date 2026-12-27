@@ -27,15 +27,16 @@ The script reports presence only because those files are sensitive.
    Extract the inner `Relay-Windows.zip` into a dedicated directory such as
    `%LOCALAPPDATA%\Programs\Relay`. Keep the entire publish output together.
    Install the .NET 8 Desktop and ASP.NET Core runtimes if needed.
-2. In Windows Defender Firewall with Advanced Security, add an inbound Allow rule
-   for the new executable with protocol TCP, local port 48731, Private profile,
-   and remote address Local subnet. Use the full physical path. This step requires
-   administrator privileges. Keep the old rule until the switch is verified.
-3. Wait for active transfers to finish. Quit Relay from its tray menu and check
+2. Wait for active transfers to finish. Quit Relay from its tray menu and check
    that the old process has exited. Keep its executable directory intact.
-4. Start the new `Relay.exe` under your usual Windows account. The tray should
+3. Start the new `Relay.exe` under your usual Windows account. The tray should
    show the existing paired iPhones. If it asks you to pair, quit and inspect the
    profile paths before proceeding.
+4. When Relay asks for Windows Firewall access, confirm the displayed executable
+   path and approve the Windows administrator prompt. Relay adds an inbound
+   allow rule for that executable on TCP 48731, scoped to the Private profile
+   and Local subnet. To retry later, use **Allow Relay through Windows Firewall**
+   in the tray. Keep the old rule until the switch is verified.
 5. If you use sign-in startup or Explorer integration, choose **Enable sign-in
    startup and Explorer menu** from the new tray icon to repoint both entries.
    Run the inspection script again and confirm the new paths and the scoped rule.
