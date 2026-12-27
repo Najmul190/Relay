@@ -169,7 +169,11 @@ static class Program
         {
             if (transfers is not { IsDisposed: false })
             {
-                var window = new TransferWindow(hub, owner => Attempt(() => PhoneWindows.Manage(hub, Pair, owner)));
+                var window = new TransferWindow(hub, owner => Attempt(() =>
+                {
+                    if (hub.Phones().Length == 0) Pair();
+                    else PhoneWindows.Manage(hub, Pair, owner);
+                }));
                 transfers = window;
                 void Receive(ReceiveProgress progress) => ui.Post(_ => window.ShowReceiveProgress(progress), null);
                 hub.Receiving += Receive;

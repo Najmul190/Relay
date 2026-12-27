@@ -49,6 +49,7 @@ static class PhoneWindows
         void Refresh(string? select = null)
         {
             var devices = hub.Phones();
+            add.Text = devices.Length == 0 ? "Pair iPhone…" : "Pair another iPhone…";
             choices.Items.Clear();
             choices.Items.AddRange(devices);
             var index = Array.FindIndex(devices, phone => phone.Id == select);
