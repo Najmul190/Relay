@@ -8,7 +8,7 @@ Use Windows `1.0.0-preview.93` and iPhone `0.1.0` build `105`. Both runs built `
 | --- | --- |
 | Windows transfer, UI, firewall rule configuration, update and rollback tests | Passed. The 32 MiB loopback upload measured 76.6 MiB/s. The tray used 11.9 MiB of private memory while idle, with 0.0 ms CPU recorded in the 10-second idle sample. [Windows run](https://github.com/Najmul190/Relay/actions/runs/52117459247) |
 | iPhone packaging and simulator tests | Both IPAs built. All 40 tests passed, including pairing and interrupted HTTPS transfers. [iPhone run](https://github.com/Najmul190/Relay/actions/runs/52117458121) |
-| Existing Windows installation and iPhone on the same LAN | The maintainer reports the connection works after correcting Windows Firewall. Installed builds, IPA variant, and bidirectional transfer results are still pending. |
+| Existing Windows installation and iPhone on the same LAN | The maintainer confirmed a small file sent and opened successfully in both directions using the existing pairing after correcting Windows Firewall. Installed build numbers and IPA variant still need confirmation. |
 | Physical SideStore, Share Sheet, Photos, and transfer recovery | Pending. Record the tested iPhone model, iOS version, each IPA variant, and the results below. |
 | Production Windows signing | Pending. Verify the signed candidate on an independent Windows PC. [Signing guide](windows-signing.md) |
 
