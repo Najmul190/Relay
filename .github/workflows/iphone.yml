@@ -130,6 +130,7 @@ jobs:
           echo "::notice::64 MiB plus a short tail transferred in each direction over HTTPS with upload, range download and acknowledgement recovery"
           echo "::notice::A new iPhone client resumed the cancelled download from its saved on-disk offset"
           echo "::notice::Empty files kept their names and zero-byte length in both directions"
+          echo "::notice::Both original and same-name files stayed intact in each direction"
           xcrun xcresulttool export attachments --path RelayUI.xcresult --output-path RelayUI-screenshots
       - uses: actions/upload-artifact@v6
         if: always()

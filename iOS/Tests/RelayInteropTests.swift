@@ -78,11 +78,12 @@ final class RelayInteropTests: XCTestCase {
         XCTAssertEqual(count, 1)
         XCTAssertEqual(downloadProgress, completedChunks.filter { $0 > pauseOffset } + [Int64(fullChunks * chunk + downloadTail)])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path), ["from-pc.bin"])
-        try verifyDownload(inbox.appendingPathComponent("from-pc.bin"), tail: downloadTail)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
         let pending = try await reopened.call("/queue")
         XCTAssertTrue(try JSONDecoder().decode([Item].self, from: pending).isEmpty)
         try await verifyEmptyFiles(using: reopened, root: root, inbox: inbox, staging: staging)
+        try await verifyDuplicateNames(using: reopened, root: root, inbox: inbox, staging: staging)
+        try verifyDownload(inbox.appendingPathComponent("from-pc.bin"), tail: downloadTail)
     }
 
     private func verifyEmptyFiles(using client: Transfer, root: URL, inbox: URL, staging: URL) async throws {
@@ -106,6 +107,27 @@ final class RelayInteropTests: XCTestCase {
         XCTAssertEqual(count, 1)
         let saved = inbox.appendingPathComponent("empty-from-pc.bin")
         XCTAssertEqual(try Data(contentsOf: saved), Data())
+        let after = try await client.call("/queue")
+        XCTAssertTrue(try JSONDecoder().decode([Item].self, from: after).isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+    }
+
+    private func verifyDuplicateNames(using client: Transfer, root: URL, inbox: URL, staging: URL) async throws {
+        let duplicate = root.appendingPathComponent("duplicate")
+        try FileManager.default.createDirectory(at: duplicate, withIntermediateDirectories: false)
+        let upload = duplicate.appendingPathComponent("from-phone.bin")
+        try Data("Second file from the phone".utf8).write(to: upload)
+        try await client.send(upload) { _ in }
+
+        // The receiver queues a second from-pc.bin once the second upload is committed.
+        let pending = try await client.call("/queue")
+        XCTAssertEqual(try JSONDecoder().decode([Item].self, from: pending).map(\.name), ["from-pc.bin"])
+        let count = try await client.collect(into: inbox, staging: staging) { _ in }
+        XCTAssertEqual(count, 1)
+        let saved = inbox.appendingPathComponent("from-pc (2).bin")
+        XCTAssertEqual(try Data(contentsOf: saved), Data("Second file from the PC".utf8))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: inbox.path)),
+                       Set(["from-pc.bin", "from-pc (2).bin", "empty-from-pc.bin"]))
         let after = try await client.call("/queue")
         XCTAssertTrue(try JSONDecoder().decode([Item].self, from: after).isEmpty)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
