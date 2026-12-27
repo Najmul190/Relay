@@ -10,6 +10,7 @@ import QuickLook
 
 struct Home: View {
     @Environment(\.scenePhase) var phase
+    @Environment(\.openURL) private var openURL
     @State private var host = (try? Peer.load().host) ?? ""
     @State private var addressDraft = ""
     @State private var scanning = false
@@ -24,6 +25,7 @@ struct Home: View {
     @State private var failed = false
     @State private var hasPendingPairing = (try? Peer.pendingPairing()) != nil
     @State private var preview: URL?
+    @State private var receivedLink: ReceivedWebLink?
     @State private var settings = false
     @State private var confirmRemoval = false
     private var busy: Bool { task != nil }
@@ -190,7 +192,10 @@ struct Home: View {
                             .foregroundStyle(.secondary)
                     }
                     ForEach(files, id: \.self) { file in
-                        Button { preview = file } label: {
+                        Button {
+                            if let link = ReceivedWebLink(file: file) { receivedLink = link }
+                            else { preview = file }
+                        } label: {
                             Label(file.lastPathComponent, systemImage: "doc")
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)
@@ -198,6 +203,7 @@ struct Home: View {
                         .contextMenu {
                             ShareLink(item: file)
                             if file.pathExtension.lowercased() == "txt" {
+                                Button("Preview file", systemImage: "doc.text.magnifyingglass") { preview = file }
                                 Button("Copy text", systemImage: "doc.on.doc") { copyText(file) }
                             }
                         }
@@ -225,6 +231,7 @@ struct Home: View {
             .onAppear { collect() }
             .onChange(of: phase) { _, state in if state == .active { collect() } }
             .quickLookPreview($preview)
+            .sheet(item: $receivedLink, content: webLinkSheet)
             .sheet(isPresented: $settings) { connectionSettings }
             .sheet(isPresented: $scanning) {
                 Scanner { json in
@@ -308,6 +315,40 @@ struct Home: View {
             .padding(.vertical, 3)
         } icon: {
             Image(systemName: icon).foregroundStyle(accent)
+        }
+    }
+
+    private func webLinkSheet(_ link: ReceivedWebLink) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(verbatim: link.host)
+                        .font(.title2.bold())
+                    Text(verbatim: link.address.absoluteString)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    Button("Open link", systemImage: "arrow.up.right.square") {
+                        openURL(link.address) { accepted in
+                            receivedLink = nil
+                            if !accepted {
+                                failed = true
+                                message = "Couldn’t open this link."
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .navigationTitle("Received link")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { receivedLink = nil }
+                }
+            }
         }
     }
 

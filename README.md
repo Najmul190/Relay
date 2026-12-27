@@ -22,7 +22,7 @@ The iOS 17+ client requires an iPhone with A12 or newer for QR scanning. GitHub 
 2. Install that IPA directly in SideStore and choose **Keep App Extensions**. The main app and extension need the same App Group. Free developer signing generally requires refreshing within seven days. LiveContainer guest apps cannot register a Share Sheet extension.
 3. Choose Pair iPhone in the Windows tray and select your PC's Wi-Fi or Ethernet IPv4 address. Scan the QR in Relay within three minutes. Grant local network and camera access. Keep the QR private.
 4. In Photos, Safari or Files, share an item to Relay. Keep the Share Sheet open until delivery finishes. Received files appear under Downloads/Relay on Windows.
-5. For text and links, share them as text files and use Copy latest received text on Windows. In the other direction, use Send clipboard text on Windows and Copy next to the received file on iPhone. Neither device monitors the clipboard.
+5. For text and links, share them as text files and use Copy latest received text on Windows. In the other direction, use Send clipboard text on Windows. Touch and hold the received file on iPhone for **Copy text** or **Preview file**. If a text file contains a single web address, tap its row to check the destination and choose **Open link**. Neither device monitors the clipboard.
 
 ### LiveContainer testing
 
