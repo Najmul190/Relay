@@ -223,6 +223,7 @@ private enum TransferResponse: LocalizedError {
     case identityMismatch(String)
     case offsetChanged
     case deliveryRemoved
+    case deliveryUnavailable
     case unsupportedProbe
 
     var canReconnect: Bool {
@@ -237,6 +238,7 @@ private enum TransferResponse: LocalizedError {
         case .interrupted(let message), .identityMismatch(let message): return message
         case .offsetChanged: return "The PC's resume position changed. Choose the file again to continue."
         case .deliveryRemoved: return "The PC removed this delivery."
+        case .deliveryUnavailable: return "The queued file is temporarily unavailable on the PC."
         case .unsupportedProbe: return "This PC uses an earlier version of Relay."
         }
     }
@@ -433,6 +435,8 @@ final class Transfer {
         }
         if status == 409 && method == "PUT" { throw TransferResponse.offsetChanged }
         if status == 404 && path.hasPrefix("/queue/") { throw TransferResponse.deliveryRemoved }
+        if status == 503 && method == "GET" && path.hasPrefix("/queue/") &&
+            String(decoding: data, as: UTF8.self) == "delivery-unavailable" { throw TransferResponse.deliveryUnavailable }
         if status == 403 {
             switch String(decoding: data, as: UTF8.self) {
             case "send-disabled": throw TransferPermission.sendingDisabled
@@ -558,15 +562,18 @@ final class Transfer {
     }
 
     func collect(onReconnect: @MainActor () -> Void = {}, onSaved: @MainActor (URL) -> Void = { _ in },
+                 onUnavailable: @MainActor () -> Void = {},
                  progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
-        return try await collect(into: docs, staging: staging, onReconnect: onReconnect, onSaved: onSaved, progress: progress)
+        return try await collect(into: docs, staging: staging, onReconnect: onReconnect, onSaved: onSaved,
+                                 onUnavailable: onUnavailable, progress: progress)
     }
 
     func collect(into docs: URL, staging: URL, onReconnect: @MainActor () -> Void = {},
                  onSaved: @MainActor (URL) -> Void = { _ in },
+                 onUnavailable: @MainActor () -> Void = {},
                  progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let manifest = try await replayAfterInterruption(onReconnect: onReconnect) { try await call("/queue") }
         let items = try JSONDecoder().decode([Item].self, from: manifest)
@@ -618,6 +625,9 @@ final class Transfer {
                         try out.close()
                         try? fm.removeItem(at: marker)
                         try fm.removeItem(at: partial)
+                        continue deliveries
+                    } catch TransferResponse.deliveryUnavailable {
+                        await onUnavailable()
                         continue deliveries
                     }
                     guard data.count == end-offset+1 else { throw Failure("Incomplete download.") }

@@ -626,11 +626,27 @@ class Hub
             {
                 var owner = (string)c.Items["owner"]!;
                 if (CheckAccess(owner, upload: false) is { } denied) return denied;
-                if (!File.Exists(path+"."+owner+".json")) return Results.NotFound();
+                var metadata = path + "." + owner + ".json";
+                if (!File.Exists(metadata)) return Results.NotFound();
                 // Acknowledgement and local cancellation can remove a queued file
                 // while an already-started response still holds its read handle.
-                return Results.Stream(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete),
-                    "application/octet-stream", enableRangeProcessing:true);
+                FileStream? payload = null;
+                try
+                {
+                    var item = JsonSerializer.Deserialize<Item>(File.ReadAllText(metadata));
+                    if (item?.Id == id)
+                    {
+                        payload = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                        if (payload.Length == item.Size)
+                            return Results.Stream(payload, "application/octet-stream", enableRangeProcessing: true);
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    // The queue record may still be usable once the staged file is restored or unlocked.
+                }
+                payload?.Dispose();
+                return Results.Text("delivery-unavailable", statusCode: StatusCodes.Status503ServiceUnavailable);
             }
         });
         app.MapDelete("/queue/{id:guid}",(Guid id,HttpContext c) => {

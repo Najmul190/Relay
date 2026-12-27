@@ -536,6 +536,53 @@ final class RelayTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testUnavailableDeliveryKeepsPartialAndLetsTheNextFileFinish() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let inbox = root.appendingPathComponent("inbox")
+        let staging = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); Stub.respond(using: nil) }
+
+        let first = UUID().uuidString
+        let next = UUID().uuidString
+        let partial = staging.appendingPathComponent(first)
+        try Data("a".utf8).write(to: partial)
+        let firstItem: [String: Any] = ["id": first, "size": 3, "kind": "file", "name": "First.txt"]
+        let nextItem: [String: Any] = ["id": next, "size": 3, "kind": "file", "name": "Next.txt"]
+        let manifest = try JSONSerialization.data(withJSONObject: [firstItem, nextItem])
+        Stub.respond { request in
+            if request.url?.path == "/queue" { return Reply(status: 200, data: manifest) }
+            if request.url?.path == "/queue/" + first {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=1-2")
+                return Reply(status: 503, data: Data("delivery-unavailable".utf8))
+            }
+            XCTAssertEqual(request.url?.path, "/queue/" + next)
+            if request.httpMethod == "DELETE" { return Reply(status: 200) }
+            return Reply(status: 206, data: Data("xyz".utf8), headers: ["Content-Range": "bytes 0-2/3"])
+        }
+        var unavailable = 0
+        let count = try await transfer().collect(into: inbox, staging: staging, onUnavailable: { unavailable += 1 }) { _ in }
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(unavailable, 1)
+        XCTAssertEqual(try Data(contentsOf: partial), Data("a".utf8))
+        XCTAssertEqual(try Data(contentsOf: inbox.appendingPathComponent("Next.txt")), Data("xyz".utf8))
+
+        let restored = try JSONSerialization.data(withJSONObject: [firstItem])
+        Stub.respond { request in
+            if request.url?.path == "/queue" { return Reply(status: 200, data: restored) }
+            XCTAssertEqual(request.url?.path, "/queue/" + first)
+            if request.httpMethod == "DELETE" { return Reply(status: 200) }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=1-2")
+            return Reply(status: 206, data: Data("bc".utf8), headers: ["Content-Range": "bytes 1-2/3"])
+        }
+        let recovered = try await transfer().collect(into: inbox, staging: staging) { _ in }
+        XCTAssertEqual(recovered, 1)
+        XCTAssertEqual(try Data(contentsOf: inbox.appendingPathComponent("First.txt")), Data("abc".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+    }
+
+    @MainActor
     func testQueueRefreshDiscardsOnlyAbandonedDownloadStaging() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let inbox = root.appendingPathComponent("inbox")

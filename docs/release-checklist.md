@@ -15,6 +15,7 @@
 - Check the Windows send-queue diagnostics and retry tests. They cover the low-storage message and replacing a read-only staged copy left by an interrupted attempt.
 - Check that clearing Windows history leaves an actively preparing send alone. After Relay stops during preparation, the send should appear in History and **Retry selected** should queue it for the original iPhone once.
 - Check the Windows queue test with unreadable metadata, a missing staged file and a truncated staged copy. A healthy delivery should still be visible and downloadable, and Windows should count and preserve the unavailable entries.
+- Check that a file which becomes locked or unavailable after the iPhone lists the queue does not block later deliveries. The iPhone should keep any bytes it already has for the skipped file and report that the PC could not provide it.
 - Check the Windows startup cleanup test. Finished staged copies should be removed once unlocked, with original files, delivery history and uncertain copies preserved.
 - Check that **Clear history** keeps receipts still needed for cleanup and reports how many remain. Once a locked copy becomes available, verify that cleanup can reclaim it and that clearing history again can remove its receipt.
 - Check the Windows HTTPS acknowledgement test with a locked staged copy. The first file should move to Sent once, the next file should still download, and cleanup should reclaim the first copy after it unlocks.

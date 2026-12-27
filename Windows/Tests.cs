@@ -1033,6 +1033,19 @@ static class Tests
             var manifest = await client.GetFromJsonAsync<Item[]>("/queue");
             if (manifest?.Single() != healthy || await client.GetStringAsync("/queue/" + healthy.Id) != "abcdef")
                 throw new InvalidOperationException("The phone should still be able to read the healthy delivery.");
+            async Task ExpectUnavailable(Guid id)
+            {
+                using var response = await client.GetAsync("/queue/" + id);
+                if (response.StatusCode != HttpStatusCode.ServiceUnavailable ||
+                    await response.Content.ReadAsStringAsync() != "delivery-unavailable")
+                    throw new InvalidOperationException("An unavailable staged file should be distinguishable from a cancelled delivery.");
+            }
+            await ExpectUnavailable(missing.Id);
+            await ExpectUnavailable(incomplete.Id);
+            using (File.Open(Path.Combine(hub.Queue, healthy.Id.ToString()), FileMode.Open, FileAccess.Read, FileShare.None))
+                await ExpectUnavailable(healthy.Id);
+            if (await client.GetStringAsync("/queue/" + healthy.Id) != "abcdef")
+                throw new InvalidOperationException("An unlocked delivery should still have its original bytes and ID.");
             if (File.ReadAllText(unreadable) != "{" || File.ReadAllText(partial) != "abc" ||
                 !File.Exists(missingRecord) || !File.Exists(incompleteRecord))
                 throw new InvalidOperationException("Reading the queue should preserve unavailable entries for recovery.");
