@@ -84,6 +84,7 @@ final class RelayInteropTests: XCTestCase {
         try await verifyEmptyFiles(using: reopened, root: root, inbox: inbox, staging: staging)
         try await verifyDuplicateNames(using: reopened, root: root, inbox: inbox, staging: staging)
         try verifyDownload(inbox.appendingPathComponent("from-pc.bin"), tail: downloadTail)
+        try await verifyFolderDelivery(using: reopened, root: root, inbox: inbox, staging: staging)
     }
 
     private func verifyEmptyFiles(using client: Transfer, root: URL, inbox: URL, staging: URL) async throws {
@@ -131,6 +132,26 @@ final class RelayInteropTests: XCTestCase {
         let after = try await client.call("/queue")
         XCTAssertTrue(try JSONDecoder().decode([Item].self, from: after).isEmpty)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+    }
+
+    private func verifyFolderDelivery(using client: Transfer, root: URL, inbox: URL, staging: URL) async throws {
+        let request = root.appendingPathComponent("request-folder.txt")
+        try Data("request-folder.txt".utf8).write(to: request)
+        try await client.send(request) { _ in }
+        let pending = try await client.call("/queue")
+        let entries = try JSONDecoder().decode([Item].self, from: pending)
+        XCTAssertEqual(entries.map(\.name), ["Example folder.zip"])
+        let folder = try XCTUnwrap(entries.first)
+        let checksum = try XCTUnwrap(folder.sha256)
+        let count = try await client.collect(into: inbox, staging: staging) { _ in }
+        XCTAssertEqual(count, 1)
+        let data = try Data(contentsOf: inbox.appendingPathComponent(folder.name))
+        XCTAssertEqual(Int64(data.count), folder.size)
+        XCTAssertEqual(Data(data.prefix(4)), Data([0x50, 0x4b, 0x03, 0x04]))
+        let digest = SHA256.hash(data: data).map { String(format: "%02X", $0) }.joined()
+        XCTAssertEqual(digest, checksum.uppercased())
+        let after = try await client.call("/queue")
+        XCTAssertTrue(try JSONDecoder().decode([Item].self, from: after).isEmpty)
     }
 
     private func writeUpload(to url: URL, tail: Int) throws {

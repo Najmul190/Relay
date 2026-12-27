@@ -451,7 +451,14 @@ static class Tests
         Check((await client.GetAsync("/queue/"+item.Id)).StatusCode==HttpStatusCode.NotFound);
         (await client.DeleteAsync("/queue/"+item.Id)).EnsureSuccessStatusCode();
         Check(hub.PendingDeliveries().Single().Phone.Id == firstOwner);
-        hub.Enqueue(hub.Inbox, secondPhone);
+        var archiveSource = Path.Combine(root.FullName, "Folder to send");
+        var nested = Path.Combine(archiveSource, "nested");
+        Directory.CreateDirectory(Path.Combine(nested, "empty folder"));
+        File.WriteAllText(Path.Combine(archiveSource, "notes.txt"), "Top-level notes");
+        File.WriteAllText(Path.Combine(nested, "notes.txt"), "Nested notes");
+        File.WriteAllText(Path.Combine(nested, "résumé.txt"), "Unicode filename");
+        File.WriteAllBytes(Path.Combine(nested, "zero.bin"), []);
+        hub.Enqueue(archiveSource, secondPhone);
         var secondId = hub.PendingDeliveries().Single(delivery => delivery.Phone.Id == secondPhone.Id).Item.Id;
         hub.SetAccess(secondPhone, PhoneAccess.ReceiveOnly);
         Check(!File.Exists(Path.Combine(hub.Root, "phones", secondPhone.Id + ".txt")));
@@ -510,8 +517,25 @@ static class Tests
         Check(hub.UndeliveredCopies().Length == 0 && !File.Exists(queuedPayload));
         Check(File.ReadAllText(saved) == "abcdef" && File.ReadAllText(file) == "abcdef");
         var zip=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
-        Check(zip.Name=="inbox.zip");
-        using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync("/queue/"+zip.Id)))) Check(archive.Entries.Count==3);
+        Check(zip.Name == "Folder to send.zip");
+        var archiveBytes = await client.GetByteArrayAsync("/queue/" + zip.Id);
+        Check(zip.Sha256 == Convert.ToHexString(SHA256.HashData(archiveBytes)));
+        using (var archive = new System.IO.Compression.ZipArchive(new MemoryStream(archiveBytes)))
+        {
+            string[] names = ["nested/", "nested/empty folder/", "nested/notes.txt", "nested/résumé.txt",
+                "nested/zero.bin", "notes.txt"];
+            Check(archive.Entries.Select(entry => entry.FullName).Order(StringComparer.Ordinal).SequenceEqual(names));
+            string EntryText(string name)
+            {
+                using var reader = new StreamReader(archive.GetEntry(name)!.Open());
+                return reader.ReadToEnd();
+            }
+            Check(EntryText("notes.txt") == "Top-level notes");
+            Check(EntryText("nested/notes.txt") == "Nested notes");
+            Check(EntryText("nested/résumé.txt") == "Unicode filename");
+            Check(archive.GetEntry("nested/zero.bin")!.Length == 0);
+            Check(archive.GetEntry("nested/empty folder/")!.Length == 0);
+        }
         (await client.DeleteAsync("/queue/"+zip.Id)).EnsureSuccessStatusCode();
         (await client.DeleteAsync("/queue/"+zip.Id)).EnsureSuccessStatusCode();
         Check(await client.GetStringAsync("/queue")=="[]");
