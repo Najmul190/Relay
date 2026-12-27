@@ -250,7 +250,8 @@ class Hub
         lock (gate)
         {
             // Drop retry metadata before clearing proof that a delivery was committed.
-            failedSends.Clear();
+            foreach (var id in failedSends.Ids())
+                TryWithSendLock(id, () => failedSends.Remove(id));
             if (Directory.Exists(history))
                 foreach (var metadata in Directory.EnumerateFiles(history, "*.json")) File.Delete(metadata);
         }
@@ -294,19 +295,20 @@ class Hub
         lock (gate)
             return failedSends.Recent()
                 .Where(failure => (matchesName == null || matchesName(Path.GetFileName(failure.Source))) &&
+                    (!failure.Preparing || TryWithSendLock(failure.Id, () => { })) &&
                     !WasQueued(failure.Id, failure.PhoneId))
                 .Take(limit).ToArray();
     }
 
     public void DismissFailure(Guid id)
     {
-        WithRetryLock(id, () => { lock (gate) failedSends.Remove(id); });
+        WithSendLock(id, () => { lock (gate) failedSends.Remove(id); });
         QueueChanged?.Invoke();
     }
 
     public void RetryFailure(Guid id)
     {
-        WithRetryLock(id, () =>
+        WithSendLock(id, () =>
         {
             FailedSend failure;
             TrustedPhone recipient;
@@ -321,23 +323,44 @@ class Hub
         });
     }
 
-    static void WithRetryLock(Guid id, Action action)
+    static void WithSendLock(Guid id, Action action)
+    {
+        if (!TryWithSendLock(id, action))
+            throw new InvalidOperationException("Relay is already preparing this delivery.");
+    }
+
+    static bool TryWithSendLock(Guid id, Action action)
     {
         using var retry = new Mutex(false, @"Local\RelayRetry-" + id.ToString("N"));
         bool acquired;
         try { acquired = retry.WaitOne(0); }
         catch (AbandonedMutexException) { acquired = true; }
-        if (!acquired) throw new InvalidOperationException("A retry is already in progress for this delivery.");
+        if (!acquired) return false;
         try { action(); }
         finally { retry.ReleaseMutex(); }
+        return true;
     }
 
-    public void Enqueue(string source, TrustedPhone recipient, string kind = "file") =>
-        EnqueueAttempt(Guid.NewGuid(), Path.GetFullPath(source), recipient, kind);
+    public void Enqueue(string source, TrustedPhone recipient, string kind = "file")
+    {
+        var id = Guid.NewGuid();
+        source = Path.GetFullPath(source);
+        if (kind == "file") WithSendLock(id, () => EnqueueAttempt(id, source, recipient, kind));
+        else EnqueueAttempt(id, source, recipient, kind);
+    }
 
     void EnqueueAttempt(Guid id, string source, TrustedPhone recipient, string kind)
     {
-        try { CopyToQueue(id, source, recipient.Id, kind); }
+        try
+        {
+            // The original source and recipient are enough to restart staging
+            // after an interrupted process. Temporary clipboard files cannot be retried.
+            if (kind == "file")
+                lock (gate)
+                    failedSends.Write(new FailedSend(id, source, recipient.Id, recipient.Name,
+                        "Relay stopped while preparing this delivery.", DateTime.UtcNow, Preparing: true));
+            CopyToQueue(id, source, recipient.Id, kind);
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             string reason = DescribeSendFailure(error);

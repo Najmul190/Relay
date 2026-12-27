@@ -1011,6 +1011,8 @@ static class Tests
             if (storage.Read(failure.Id) != null)
                 throw new InvalidOperationException("Finishing a send should retire its failed history entry.");
 
+            TestInterruptedSendPreparation(profile, inbox, source, first);
+
             var missing = Path.Combine(root.FullName, "Missing.txt");
             ExpectMissing(() => restarted.Enqueue(missing, first));
             var revoked = restarted.SendFailures(10).Single();
@@ -1025,6 +1027,54 @@ static class Tests
                 throw new InvalidOperationException("Dismissing a failure should only change history.");
         }
         finally { root.Delete(true); }
+    }
+
+    static void TestInterruptedSendPreparation(string profile, string inbox, string source, TrustedPhone recipient)
+    {
+        var reader = new Hub(profile, inbox);
+        var storage = new FailedSends(Path.Combine(profile, "failed"));
+        var id = Guid.NewGuid();
+        var payload = Path.Combine(reader.Queue, id.ToString());
+        using var ready = new ManualResetEventSlim();
+        using var stop = new ManualResetEventSlim();
+        var staging = Task.Run(() =>
+        {
+            using var preparation = new Mutex(true, @"Local\RelayRetry-" + id.ToString("N"));
+            try
+            {
+                storage.Write(new FailedSend(id, source, recipient.Id, recipient.Name,
+                    "Relay stopped while preparing this delivery.", DateTime.UtcNow, Preparing: true));
+                File.WriteAllText(payload, "Interrupted bytes");
+                ready.Set();
+                if (!stop.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The staging test did not finish.");
+            }
+            finally { preparation.ReleaseMutex(); }
+        });
+        try
+        {
+            if (!ready.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The staging test did not start.");
+            if (reader.SendFailures(10).Length != 0)
+                throw new InvalidOperationException("An active send must not appear as failed.");
+            reader.ClearHistory();
+            if (storage.Read(id) is not { Preparing: true })
+                throw new InvalidOperationException("Clearing history must preserve preparations that are still active.");
+        }
+        finally
+        {
+            stop.Set();
+            staging.GetAwaiter().GetResult();
+        }
+
+        var reopened = new Hub(profile, inbox);
+        var recovered = reopened.SendFailures(10).Single();
+        if (recovered.Id != id || recovered.Source != source || recovered.PhoneId != recipient.Id || !recovered.Preparing)
+            throw new InvalidOperationException("Interrupted preparation must retain its source, recipient, and delivery ID.");
+        reopened.RetryFailure(id);
+        var delivery = reopened.PendingDeliveries().Single();
+        if (delivery.Item.Id != id || delivery.Phone.Id != recipient.Id || File.ReadAllText(payload) != File.ReadAllText(source) ||
+            reopened.SendFailures(10).Length != 0)
+            throw new InvalidOperationException("Retry must replace interrupted bytes and queue the original delivery once.");
+        reopened.CancelDelivery(delivery);
     }
 }
 

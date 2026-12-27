@@ -1,6 +1,7 @@
 using System.Text.Json;
 
-sealed record FailedSend(Guid Id, string Source, string PhoneId, string PhoneName, string Reason, DateTime FailedUtc);
+sealed record FailedSend(Guid Id, string Source, string PhoneId, string PhoneName, string Reason, DateTime FailedUtc,
+    bool Preparing = false);
 
 sealed class FailedSends(string directory)
 {
@@ -46,10 +47,10 @@ sealed class FailedSends(string directory)
         if (Directory.Exists(directory)) File.Delete(PathFor(id));
     }
 
-    public void Clear()
+    public IEnumerable<Guid> Ids()
     {
-        if (!Directory.Exists(directory)) return;
+        if (!Directory.Exists(directory)) yield break;
         foreach (var file in Directory.EnumerateFiles(directory, "*.json"))
-            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) Remove(id);
+            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) yield return id;
     }
 }
