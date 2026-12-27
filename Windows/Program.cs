@@ -57,6 +57,7 @@ static class Program
         }
         using var mutex=new Mutex(true,measure ? null : @"Local\RelayDesktop",out var first);
         if(!first) {MessageBox.Show("Relay is running. Open its icon in the system tray.");return;}
+        if (!measure) hub.RecoverFinishedDeliveries();
         using var receiver=new Receiver(hub,measure,ex=>MessageBox.Show(ex.Message,"Relay failed to start"));
         using var tray=new NotifyIcon {Icon=Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Text="Relay",Visible=true};
         var menu=tray.ContextMenuStrip=new ContextMenuStrip();

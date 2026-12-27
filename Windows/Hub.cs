@@ -230,6 +230,43 @@ class Hub
         if (FinishDelivery(delivery.Item.Id, delivery.Phone.Id, "Cancelled")) QueueChanged?.Invoke();
     }
 
+    public void RecoverFinishedDeliveries()
+    {
+        lock (gate)
+        {
+            if (!Directory.Exists(history)) return;
+            FileInfo[] payloads;
+            try { payloads = new DirectoryInfo(Queue).GetFiles(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+            foreach (var payload in payloads)
+            {
+                if (!Guid.TryParseExact(payload.Name, "D", out var id)) continue;
+                try
+                {
+                    // A delivery still present in any phone's queue takes precedence.
+                    if (payload.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                        Directory.EnumerateFiles(Queue, $"{id}.*.json").Any()) continue;
+                    foreach (var record in new DirectoryInfo(history).EnumerateFiles($"{id}.*.json"))
+                    {
+                        var parts = record.Name.Split('.');
+                        if (parts.Length != 4 || !PhoneRegistry.ValidId(parts[1]) ||
+                            parts[2] is not ("Sent" or "Cancelled") || record.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                        var item = JsonSerializer.Deserialize<Item>(File.ReadAllText(record.FullName));
+                        if (item?.Id == id && item.Size == payload.Length)
+                        {
+                            DeleteStagedPayload(payload.FullName);
+                            break;
+                        }
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    // Keep uncertain or locked copies, and continue with other deliveries.
+                }
+            }
+        }
+    }
+
 
     public DeliveryRecord[] DeliveryHistory(int limit, Func<string, bool>? matchesName = null)
     {

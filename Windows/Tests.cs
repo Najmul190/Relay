@@ -397,6 +397,7 @@ static class Tests
     public static async Task Run()
     {
         TestFailedHistory();
+        TestFinishedDeliveryCleanup();
         await TestUploadSurvivesReceiverRestart();
         var root=Directory.CreateTempSubdirectory("RelayTest");
         var hub=new Hub(Path.Combine(root.FullName,"profile"),Path.Combine(root.FullName,"inbox"));
@@ -1001,6 +1002,58 @@ static class Tests
             File.Delete(incompleteRecord);
             File.Delete(partial);
         }
+    }
+
+    static void TestFinishedDeliveryCleanup()
+    {
+        var root = Directory.CreateTempSubdirectory("RelayFinishedDeliveryTest");
+        try
+        {
+            var hub = new Hub(Path.Combine(root.FullName, "profile"), Path.Combine(root.FullName, "inbox"));
+            var owner = Hub.Digest(new string('a', 64));
+            var history = Directory.CreateDirectory(Path.Combine(hub.Root, "history")).FullName;
+            var source = Path.Combine(root.FullName, "Original.txt");
+            File.WriteAllText(source, "Original content");
+
+            string Stage(string? status, bool pending = false, bool corrupt = false, bool wrongSize = false)
+            {
+                var id = Guid.NewGuid();
+                var staged = Path.Combine(hub.Queue, id.ToString());
+                File.Copy(source, staged);
+                var item = new Item(id, "Original.txt", new FileInfo(staged).Length + (wrongSize ? 1 : 0), "file");
+                var record = JsonSerializer.Serialize(item);
+                if (status != null)
+                    File.WriteAllText(Path.Combine(history, $"{id}.{owner}.{status}.json"), corrupt ? "{" : record);
+                if (pending) File.WriteAllText(staged + $".{owner}.json", record);
+                return staged;
+            }
+
+            var sent = Stage("Sent");
+            var cancelled = Stage("Cancelled");
+            var pending = Stage("Sent", pending: true);
+            var preparing = Stage(null);
+            var corrupt = Stage("Sent", corrupt: true);
+            var wrongSize = Stage("Sent", wrongSize: true);
+            var locked = Stage("Sent");
+            File.SetAttributes(cancelled, FileAttributes.ReadOnly);
+            try
+            {
+                using (File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    hub.RecoverFinishedDeliveries();
+                if (File.Exists(sent) || File.Exists(cancelled) || !File.Exists(locked))
+                    throw new InvalidOperationException("Startup should reclaim finished copies and leave a locked copy for retry.");
+                hub.RecoverFinishedDeliveries();
+                if (File.Exists(locked) || new[] { pending, preparing, corrupt, wrongSize }
+                    .Any(path => File.ReadAllText(path) != "Original content") || File.ReadAllText(source) != "Original content" ||
+                    Directory.GetFiles(history).Length != 6)
+                    throw new InvalidOperationException("Cleanup should retry unlocked files and preserve receipts, originals, and uncertain copies.");
+            }
+            finally
+            {
+                if (File.Exists(cancelled)) File.SetAttributes(cancelled, FileAttributes.Normal);
+            }
+        }
+        finally { root.Delete(true); }
     }
 
     static void ExpectMissing(Action send)

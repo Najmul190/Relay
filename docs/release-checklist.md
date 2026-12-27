@@ -15,6 +15,7 @@
 - Check the Windows send-queue diagnostics and retry tests. They cover the low-storage message and replacing a read-only staged copy left by an interrupted attempt.
 - Check that clearing Windows history leaves an actively preparing send alone. After Relay stops during preparation, the send should appear in History and **Retry selected** should queue it for the original iPhone once.
 - Check the Windows queue test with unreadable metadata, a missing staged file and a truncated staged copy. A healthy delivery should still be visible and downloadable, and Windows should count and preserve the unavailable entries.
+- Check the Windows startup cleanup test. Finished staged copies should be removed once unlocked, with original files, delivery history and uncertain copies preserved.
 - Compare the build commits in the Windows and iPhone workflow summaries before physical testing. Compare SHA-256 for the extracted `Relay-Windows.zip`, `Relay.ipa` or `Relay-LiveContainer.ipa` with its workflow summary. On Windows, use `Get-FileHash -Algorithm SHA256` with the package path. On macOS, run `shasum -a 256 -c` on the matching `.sha256` file from the directory containing the package.
 - After installing an iPhone preview, compare the Relay version and build number in **Connection** with the iPhone workflow summary. Both IPA variants from the same run use the same build number.
 - On Windows, open **About Relay** from the tray. Compare the preview version and commit with the Windows workflow summary and confirm the executable path matches the updated installation.
