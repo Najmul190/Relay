@@ -7,7 +7,10 @@ using System.Buffers;
 using System.Globalization;
 
 record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
-record PendingDelivery(Item Item, TrustedPhone Phone, bool IsAvailable = true);
+record PendingDelivery(Item Item, TrustedPhone Phone, bool IsAvailable = true)
+{
+    public bool CanRestore => !IsAvailable && Item.Sha256 is { Length: 64 } digest && digest.All(Uri.IsHexDigit);
+}
 record UndeliveredCopy(Item Item, string FormerOwner, DateTime QueuedUtc);
 record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc, string PhoneName);
 readonly record struct IncomingTransfer(string OwnerId, Guid UploadId);
@@ -239,6 +242,50 @@ class Hub
     public void CancelDelivery(PendingDelivery delivery)
     {
         if (FinishDelivery(delivery.Item.Id, delivery.Phone.Id, "Cancelled")) QueueChanged?.Invoke();
+    }
+
+    public void RestoreDelivery(PendingDelivery delivery, string source)
+    {
+        if (!delivery.CanRestore || !PhoneRegistry.ValidId(delivery.Phone.Id))
+            throw new InvalidOperationException("This delivery does not have a checksum Relay can use to restore it.");
+        source = Path.GetFullPath(source);
+        if (Inside(Root, source)) throw new IOException("Choose the original file from outside Relay’s app data.");
+        if (new FileInfo(source).Length != delivery.Item.Size)
+            throw new IOException("The selected file size does not match the queued copy. Choose the original file.");
+
+        var payload = Path.Combine(Queue, delivery.Item.Id.ToString());
+        var metadata = $"{payload}.{delivery.Phone.Id}.json";
+        var staged = Path.Combine(Queue, $"{Guid.NewGuid():N}.restore.tmp");
+        try
+        {
+            File.Copy(source, staged);
+            using (var stream = File.OpenRead(staged))
+            {
+                if (stream.Length != delivery.Item.Size || !string.Equals(
+                    Convert.ToHexString(SHA256.HashData(stream)), delivery.Item.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The selected file does not match the queued copy. Choose the original file.");
+            }
+
+            lock (gate)
+            {
+                if (!phones.Contains(delivery.Phone.Id) || !File.Exists(metadata) ||
+                    JsonSerializer.Deserialize<Item>(File.ReadAllText(metadata)) != delivery.Item)
+                    throw new InvalidOperationException("This delivery is no longer available to restore.");
+                if (File.Exists(payload))
+                {
+                    var existing = new FileInfo(payload);
+                    if (existing.Attributes.HasFlag(FileAttributes.ReparsePoint) || existing.Length == delivery.Item.Size)
+                        throw new IOException("The staged copy changed while Relay was checking the replacement. Refresh the transfer list.");
+                }
+                File.Move(staged, payload, overwrite: true);
+            }
+        }
+        finally
+        {
+            try { DeleteStagedPayload(staged); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        QueueChanged?.Invoke();
     }
 
     public void RecoverFinishedDeliveries()

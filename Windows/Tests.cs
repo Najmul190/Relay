@@ -297,7 +297,10 @@ static class Tests
             if (unavailable.SubItems[1].Text != "Unavailable" || unavailable.SubItems[2].Text != phone.Name || !cancel.Enabled ||
                 unavailable.Tag is not PendingDelivery { IsAvailable: false } unavailableDelivery)
                 throw new InvalidOperationException("An unavailable delivery should show its recipient and offer cancellation.");
-            File.Copy(explorerFile, staged);
+            var restore = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Restore from file…");
+            if (!restore.Enabled) throw new InvalidOperationException("An unavailable file with a checksum should offer restoration.");
+            hub.RestoreDelivery(unavailableDelivery, explorerFile);
             window.RefreshTransfers();
             var restored = list.Items.Cast<ListViewItem>().Single(row => row.Text == "From Explorer.txt");
             if (restored.SubItems[1].Text != "Waiting" || !restored.Selected)
@@ -308,6 +311,11 @@ static class Tests
             if (File.ReadAllText(explorerFile) != "Explorer file" || hub.PendingDeliveries().Single().Item.Name != "First.txt" ||
                 !list.Items.Cast<ListViewItem>().Any(row => row.Text == "From Explorer.txt" && row.SubItems[1].Text == "Cancelled"))
                 throw new InvalidOperationException("Cancelling an unavailable delivery should preserve its source and other queued files.");
+            bool rejected = false;
+            try { hub.RestoreDelivery(unavailableDelivery, explorerFile); }
+            catch (InvalidOperationException error) when (error.Message.Contains("no longer available")) { rejected = true; }
+            if (!rejected || File.Exists(staged))
+                throw new InvalidOperationException("A stale restoration action must not recreate a cancelled delivery.");
             window.Close();
         }
         finally { root.Delete(true); }
@@ -1041,9 +1049,10 @@ static class Tests
         var unreadable = Path.Combine(hub.Queue, $"{unreadableId}.{owner}.json");
         var missing = new Item(Guid.NewGuid(), "Missing.txt", 1, "file");
         var missingRecord = Path.Combine(hub.Queue, $"{missing.Id}.{owner}.json");
-        var incomplete = new Item(Guid.NewGuid(), "Incomplete.txt", 6, "file");
+        var incomplete = new Item(Guid.NewGuid(), "Incomplete.txt", 6, "file", Hub.Digest("abcdef"));
         var partial = Path.Combine(hub.Queue, incomplete.Id.ToString());
         var incompleteRecord = partial + $".{owner}.json";
+        var candidate = Path.Combine(hub.Inbox, "Replacement fixture.txt");
         try
         {
             File.WriteAllText(unreadable, "{");
@@ -1080,10 +1089,23 @@ static class Tests
                 !File.Exists(missingRecord) || !File.Exists(incompleteRecord))
                 throw new InvalidOperationException("Reading the queue should preserve unavailable entries for recovery.");
 
-            File.AppendAllText(partial, "def");
+            var repair = hub.PendingDeliveries(out _, includeUnavailable: true).Single(delivery => delivery.Item == incomplete);
+            File.WriteAllText(candidate, "ABCDEF");
+            bool wrongFile = false;
+            try { hub.RestoreDelivery(repair, candidate); }
+            catch (IOException error) when (error.Message.Contains("does not match")) { wrongFile = true; }
+            if (!wrongFile || File.ReadAllText(partial) != "abc" || Directory.EnumerateFiles(hub.Queue, "*.restore.tmp").Any())
+                throw new InvalidOperationException("A different file of the same size must leave the original staged bytes alone.");
+            File.WriteAllText(candidate, "abcdef");
+            hub.RestoreDelivery(repair, candidate);
             var restored = hub.PendingDeliveries(out unavailable);
             if (restored.Length != 2 || unavailable != 2 || !restored.Any(delivery => delivery.Item == incomplete))
                 throw new InvalidOperationException("Restoring a staged copy should make its original delivery available again.");
+            using var resume = new HttpRequestMessage(HttpMethod.Get, "/queue/" + incomplete.Id);
+            resume.Headers.Range = new RangeHeaderValue(3, 5);
+            using var resumed = await client.SendAsync(resume);
+            if (resumed.StatusCode != HttpStatusCode.PartialContent || await resumed.Content.ReadAsStringAsync() != "def")
+                throw new InvalidOperationException("The restored queue entry should serve the remaining bytes at the saved offset.");
         }
         finally
         {
@@ -1091,6 +1113,7 @@ static class Tests
             File.Delete(missingRecord);
             File.Delete(incompleteRecord);
             File.Delete(partial);
+            File.Delete(candidate);
         }
     }
 

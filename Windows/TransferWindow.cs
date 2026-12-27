@@ -4,7 +4,8 @@ using System.Runtime.InteropServices;
 
 sealed class TransferWindow : Form
 {
-    const string UnavailableHelp = "Relay can’t use the staged copy. If it can’t be restored, cancel this delivery and send the original file again.";
+    const string UnavailableHelp = "Relay can’t use the staged copy. Restore it from the original file, or cancel the delivery.";
+    const string UnavailableWithoutChecksum = "Relay can’t verify a replacement for this staged copy. Cancel the delivery and send the original file again.";
     enum TransferFilter { All, Pending, Received, History }
     sealed record ReceiveSample(ReceiveProgress Progress, long UpdatedAt);
 
@@ -146,9 +147,9 @@ sealed class TransferWindow : Form
             if (!copying && Selection is FailedSend failure) ShowFailure(failure);
             if (!copying && Selection is UndeliveredCopy)
                 feedback.Text = "This iPhone is no longer paired. Save the staged file to a folder or discard the staged copy.";
-            if (!copying && Selection is PendingDelivery { IsAvailable: false })
-                feedback.Text = UnavailableHelp;
-            else if (feedback.Text == UnavailableHelp) feedback.Text = "";
+            if (!copying && Selection is PendingDelivery { IsAvailable: false } unavailable)
+                feedback.Text = unavailable.CanRestore ? UnavailableHelp : UnavailableWithoutChecksum;
+            else if (feedback.Text is UnavailableHelp or UnavailableWithoutChecksum) feedback.Text = "";
         };
         transfers.DoubleClick += (_, _) => OpenSelection(revealFile);
         transfers.KeyDown += (_, e) =>
@@ -216,6 +217,7 @@ sealed class TransferWindow : Form
         retry.Click += async (_, _) =>
         {
             if (Selection is FailedSend failure) await RetrySend(failure);
+            else if (Selection is PendingDelivery { CanRestore: true } unavailable) await RestoreDelivery(unavailable);
         };
         recover.Click += async (_, _) =>
         {
@@ -364,8 +366,9 @@ sealed class TransferWindow : Form
         recover.Enabled = !copying && recover.Visible;
         reveal.Visible = Selection is string;
         copyText.Visible = Selection is string path && ReceivedText.IsTextFile(path);
-        retry.Enabled = !copying && Selection is FailedSend failure &&
-            devices.Any(phone => phone.Id == failure.PhoneId && phone.CanReceiveFromPc);
+        retry.Text = Selection is PendingDelivery { CanRestore: true } ? "Restore from file…" : "Retry selected";
+        retry.Enabled = !copying && (Selection is PendingDelivery { CanRestore: true } ||
+            (Selection is FailedSend failure && devices.Any(phone => phone.Id == failure.PhoneId && phone.CanReceiveFromPc)));
         clear.Enabled = !copying && hasHistory;
     }
 
@@ -527,7 +530,8 @@ sealed class TransferWindow : Form
             transfers.EndUpdate();
             refreshing = false;
             UpdateActions();
-            if (feedback.Text == UnavailableHelp && Selection is not PendingDelivery { IsAvailable: false }) feedback.Text = "";
+            if (feedback.Text is (UnavailableHelp or UnavailableWithoutChecksum) &&
+                Selection is not PendingDelivery { IsAvailable: false }) feedback.Text = "";
         }
     }
 
@@ -641,6 +645,28 @@ sealed class TransferWindow : Form
         {
             if (!IsDisposed) feedback.Text = error.Message;
         }
+        finally
+        {
+            copying = false;
+            if (!IsDisposed) RefreshTransfers();
+        }
+    }
+
+    async Task RestoreDelivery(PendingDelivery delivery)
+    {
+        if (copying) return;
+        using var dialog = new OpenFileDialog { Title = $"Choose the original for {delivery.Item.Name}", CheckFileExists = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        string source = dialog.FileName;
+        copying = true;
+        feedback.Text = $"Checking {delivery.Item.Name}…";
+        UpdateActions();
+        try
+        {
+            await Task.Run(() => hub.RestoreDelivery(delivery, source));
+            if (!IsDisposed) feedback.Text = $"Restored {delivery.Item.Name}. The iPhone can continue the delivery.";
+        }
+        catch (Exception error) { if (!IsDisposed) feedback.Text = error.Message; }
         finally
         {
             copying = false;
