@@ -8,6 +8,8 @@ Extract dist/Relay-Windows.zip to a permanent folder. Run Relay.exe with the .NE
 
 Use the [Windows migration guide](docs/windows-migration.md) to inspect and move an existing tray installation with its pairing intact. The **Build and test Windows** workflow publishes a ZIP after its transfer self-test passes.
 
+Double-click the tray icon to see pending and received files. Drop files or folders into the window to queue them for your iPhone. Cancel a waiting delivery from the queue or open a received file from the same window.
+
 Use the tray menu to enable startup and Explorer integration. This is opt-in and reversible from the same menu. Windows 11 lists the send action under Show more options. The PC queues a local copy of each file and turns folders into ZIPs. Allow space for the copies. Open Relay on your iPhone to collect them into Files → On My iPhone → Relay.
 
 ## iPhone
@@ -49,6 +51,8 @@ dotnet publish Windows/Relay.csproj -c Release -o dist/Relay
 ~~~
 
 The self-test uses an ephemeral loopback HTTPS listener and temporary storage. It covers authorization, single-use pairing, upload offsets, name collisions, path rejection, range downloads, revocation, queue isolation, ZIP delivery and acknowledgement.
+
+See the [release checklist](docs/release-checklist.md) for hosted and physical-device acceptance checks.
 
 ## First end-to-end test
 

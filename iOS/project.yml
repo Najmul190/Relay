@@ -14,6 +14,9 @@ schemes:
     build:
       targets:
         Relay: all
+    test:
+      targets:
+        - RelayUITests
 targets:
   Relay:
     type: application
@@ -65,3 +68,14 @@ targets:
               NSExtensionActivationSupportsMovieWithMaxCount: 100
               NSExtensionActivationSupportsWebURLWithMaxCount: 10
               NSExtensionActivationSupportsText: true
+  RelayUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: ""
+    dependencies:
+      - target: Relay

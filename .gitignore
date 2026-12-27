@@ -12,3 +12,4 @@ iOS/build/
 iOS/Payload/
 iOS/*.ipa
 iOS/*.xcodeproj/
+iOS/*.xcresult/
