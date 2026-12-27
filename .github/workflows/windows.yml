@@ -22,6 +22,15 @@ jobs:
         run: dotnet build Windows/Relay.csproj -c Release
       - name: Test transfers
         run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test
+      - name: Smoke-test the transfer window
+        run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test-ui
+      - name: Benchmark the tray receiver
+        shell: pwsh
+        run: |
+          $metrics = python Windows/measure.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $metrics | ForEach-Object { Write-Host "::notice::$_" }
+          $metrics | Add-Content $env:GITHUB_STEP_SUMMARY
       - name: Check installation inspection script syntax
         shell: powershell
         run: |

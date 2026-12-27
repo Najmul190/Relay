@@ -134,6 +134,7 @@ final class Transfer {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 403 { throw Failure("The PC rejected this network. Connect to the same home network.") }
+        if status == 422 { throw Failure("The file changed or could not be verified. Choose it again to send a fresh copy.") }
         guard (200...299).contains(status) else {
             throw Failure(status == 401 ? "Pairing expired or revoked. Open Pair iPhone on the PC." : "PC returned HTTP \(status).")
         }
@@ -154,7 +155,8 @@ final class Transfer {
             try Task.checkCancellation()
             hash.update(data: bytes)
         }
-        let key = "upload." + String(peer.key.prefix(8)) + hash.finalize().map { String(format:"%02x",$0) }.joined()
+        let digest = hash.finalize().map { String(format:"%02x",$0) }.joined()
+        let key = "upload." + String(peer.key.prefix(8)) + digest
         let defaults = UserDefaults.standard
         let id = defaults.string(forKey: String(key)) ?? UUID().uuidString
         defaults.set(id, forKey: String(key))
@@ -170,7 +172,7 @@ final class Transfer {
                 if data.isEmpty && offset < size { throw Failure("The file changed while sending.") }
                 _ = try await call(path,"PUT",query:[
                     URLQueryItem(name:"size",value:String(size)), URLQueryItem(name:"offset",value:String(offset)),
-                    URLQueryItem(name:"name",value:name)],body:data)
+                    URLQueryItem(name:"name",value:name), URLQueryItem(name:"digest",value:digest)],body:data)
                 offset += Int64(data.count)
                 await progress(TransferProgress(name: name, completed: offset, total: size,
                                                 bytesPerSecond: rate(data.count, since: started)))

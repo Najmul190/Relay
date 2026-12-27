@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Buffers;
 
 record Item(Guid Id, string Name, long Size, string Kind);
 class Hub
@@ -220,15 +221,40 @@ class Hub
         });
         app.MapGet("/upload/{id:guid}",(Guid id,HttpContext c) => {
             var path=Path.Combine(Root,c.Items["owner"]+"."+id);
-            return Results.Text(File.Exists(path+".done") ? "done" : File.Exists(path+".part") ? new FileInfo(path+".part").Length.ToString() : "0");
+            if (UploadCommitted(path)) return Results.Text("done");
+            var partial = new FileInfo(path + ".part");
+            return Results.Text(partial.Exists ? partial.Length.ToString() : "0");
         });
         app.MapPut("/upload/{id:guid}",Upload);
         return app;
     }
-    async Task<IResult> Upload(Guid id,long offset,long size,string name,HttpRequest request)
+    // A marker is written only after the partial is complete and flushed. A
+    // missing partial after that point means it has already left staging.
+    static bool UploadCommitted(string path) =>
+        File.Exists(path + ".done") || (File.Exists(path + ".commit") && !File.Exists(path + ".part"));
+
+    static async Task<string> UploadDigest(string path, string name, CancellationToken cancellation)
+    {
+        await using var source = File.OpenRead(path);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes(name));
+        hash.AppendData([0]);
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            int count;
+            while ((count = await source.ReadAsync(buffer.AsMemory(), cancellation)) != 0)
+                hash.AppendData(buffer, 0, count);
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray:true); }
+    }
+
+    async Task<IResult> Upload(Guid id,long offset,long size,string name,string? digest,HttpRequest request)
     {
         if (name.Length is 0 or >180 || name.IndexOfAny(Path.GetInvalidFileNameChars())>=0 ||
-            name.TrimEnd(' ','.')!=name || Regex.IsMatch(name,@"^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)",RegexOptions.IgnoreCase)
+            name.TrimEnd(' ','.')!=name || Regex.IsMatch(name,@"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)",RegexOptions.IgnoreCase)
+            || (digest != null && !Regex.IsMatch(digest,@"\A[0-9A-Fa-f]{64}\z"))
             || size<0 || offset<0 || offset>size || request.ContentLength is not long length ||
             length>8*1024*1024 || length>size-offset) return Results.BadRequest();
         var owner=request.HttpContext.Items["owner"]!.ToString();
@@ -236,25 +262,43 @@ class Hub
         await writer.WaitAsync(request.HttpContext.RequestAborted);
         try
         {
-            if(File.Exists(path+".done")) return Results.Ok();
+            if(UploadCommitted(path)) return Results.Ok();
             await using(var file=File.Open(path+".part",FileMode.OpenOrCreate,FileAccess.Write,FileShare.Read))
             {
                 if(file.Length!=offset) return Results.Conflict();
                 file.Position=offset;
                 await request.Body.CopyToAsync(file,request.HttpContext.RequestAborted);
                 if(file.Length!=size) return Results.Ok();
+                file.Flush(flushToDisk: true);
+            }
+            if (digest != null && !string.Equals(digest,
+                await UploadDigest(path + ".part", name, request.HttpContext.RequestAborted), StringComparison.OrdinalIgnoreCase))
+            {
+                // Discard mismatched data so selecting the same file can retry from zero.
+                File.Delete(path + ".commit");
+                File.Delete(path + ".part");
+                return Results.UnprocessableEntity();
             }
             lock(gate)
             {
                 if(!Paired || File.ReadAllText(trust)!=owner) return Results.Unauthorized();
-                var dest=Path.Combine(Inbox,name);
-                for(int i=2; File.Exists(dest)||Directory.Exists(dest); i++)
-                    dest=Path.Combine(Inbox,$"{Path.GetFileNameWithoutExtension(name)} ({i}){Path.GetExtension(name)}");
                 File.WriteAllText(path+".part:Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
-                File.Move(path+".part",dest);
-                File.WriteAllText(path+".done","");
-                Received?.Invoke(Path.GetFileName(dest));
-
+                using (var marker = File.Create(path + ".commit")) marker.Flush(flushToDisk: true);
+                for (int i = 1; ; i++)
+                {
+                    var filename = i == 1 ? name : $"{Path.GetFileNameWithoutExtension(name)} ({i}){Path.GetExtension(name)}";
+                    var dest = Path.Combine(Inbox, filename);
+                    if (File.Exists(dest) || Directory.Exists(dest)) continue;
+                    try { File.Move(path + ".part", dest); }
+                    catch (IOException) when (File.Exists(path + ".part") && (File.Exists(dest) || Directory.Exists(dest)))
+                    {
+                        continue;
+                    }
+                    using (var receipt = File.Create(path + ".done")) receipt.Flush(flushToDisk: true);
+                    File.Delete(path + ".commit");
+                    Received?.Invoke(filename);
+                    break;
+                }
             }
             return Results.Ok();
         }

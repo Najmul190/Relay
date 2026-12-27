@@ -12,6 +12,7 @@ static class Program
     {
         if(args.Contains("--test")) { Tests.Run().GetAwaiter().GetResult(); return; }
         ApplicationConfiguration.Initialize();
+        if (args is ["--test-ui"]) { Tests.Window(); return; }
         try { Start(args); }
         catch(Exception e) { MessageBox.Show(e.Message,"Relay"); }
     }

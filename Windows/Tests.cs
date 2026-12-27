@@ -4,6 +4,31 @@ using System.Net.Http.Headers;
 
 static class Tests
 {
+    public static void Window()
+    {
+        var root = Directory.CreateTempSubdirectory("RelayWindowTest");
+        try
+        {
+            var hub = new Hub(Path.Combine(root.FullName, "profile"), Path.Combine(root.FullName, "inbox"));
+            File.WriteAllText(Path.Combine(hub.Root, "phone"), Hub.Digest(new string('a', 64)));
+            var received = Path.Combine(hub.Inbox, "Received.txt");
+            File.WriteAllText(received, "Ready");
+            hub.Enqueue(received);
+            using var window = new TransferWindow(hub, () => throw new InvalidOperationException("Already paired"));
+            window.Show();
+            var list = window.Controls[0].Controls.OfType<ListView>().Single();
+            if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Waiting" ||
+                list.Items[1].SubItems[1].Text != "Received")
+                throw new InvalidOperationException("Expected the transfer window to display a pending and a received file.");
+            hub.CancelDelivery(hub.PendingItems().Single().Id);
+            window.RefreshTransfers();
+            if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Received")
+                throw new InvalidOperationException("Cancelling a delivery should leave the received file visible.");
+            window.Close();
+        }
+        finally { root.Delete(true); }
+    }
+
     public static async Task Run()
     {
         var root=Directory.CreateTempSubdirectory("RelayTest");
@@ -39,6 +64,20 @@ static class Tests
         }
         var file=Path.Combine(hub.Inbox,"test (2).txt");
         Check(File.ReadAllText(file)=="abcdef");
+        var digestPath="/upload/"+Guid.NewGuid();
+        var digestUrl=digestPath+"?size=3&offset=0&name=verified.txt&digest=";
+        Check((await client.PutAsync(digestUrl+new string('0',64),new StringContent("abc"))).StatusCode
+            ==HttpStatusCode.UnprocessableEntity);
+        Check(await client.GetStringAsync(digestPath)=="0");
+        Check(!File.Exists(Path.Combine(hub.Inbox,"verified.txt")));
+        // Use an independently computed digest over the filename, separator and payload.
+        var digest=Hub.Digest("verified.txt\0abc");
+        (await client.PutAsync(digestUrl+digest,new StringContent("abc"))).EnsureSuccessStatusCode();
+        Check(File.ReadAllText(Path.Combine(hub.Inbox,"verified.txt"))=="abc");
+        Check(await client.GetStringAsync(digestPath)=="done");
+        var recovered=Guid.NewGuid();
+        File.WriteAllText(Path.Combine(hub.Root,Hub.Digest(new string('a',64))+"."+recovered+".commit"),"");
+        Check(await client.GetStringAsync("/upload/"+recovered)=="done");
         Check((await client.PutAsync("/upload/"+Guid.NewGuid()+"?size=1&offset=0&name=..%5Cx",new StringContent("x"))).StatusCode==HttpStatusCode.BadRequest);
         foreach(var folder in new[] { hub.Root, hub.Queue, root.FullName })
         {
@@ -61,7 +100,7 @@ static class Tests
         hub.Enqueue(hub.Inbox);
         var zip=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
         Check(zip.Name=="inbox.zip");
-        using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync("/queue/"+zip.Id)))) Check(archive.Entries.Count==2);
+        using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync("/queue/"+zip.Id)))) Check(archive.Entries.Count==3);
         (await client.DeleteAsync("/queue/"+zip.Id)).EnsureSuccessStatusCode();
         Check(await client.GetStringAsync("/queue")=="[]");
         hub.Enqueue(file);
