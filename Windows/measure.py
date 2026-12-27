@@ -24,19 +24,29 @@ for mode in ["--measure-idle","--measure-transfer"]:
         resp.read()
         path = "/upload/"+str(uuid.uuid4())
         block = os.urandom(4*1024*1024)
+        chunks = 8
+        size = chunks * len(block)
         digest = hashlib.sha256(b"test.bin\0")
-        for _ in range(8):
+        for _ in range(chunks):
             digest.update(block)
-        for index in range(8):
-            conn.request("PUT",f"{path}?name=test.bin&size={8*len(block)}&offset={index*len(block)}&digest={digest.hexdigest()}",block,
+        started = time.perf_counter()
+        for index in range(chunks):
+            conn.request("PUT",f"{path}?name=test.bin&size={size}&offset={index*len(block)}&digest={digest.hexdigest()}",block,
                          {"Authorization":"Bearer "+key})
             resp = conn.getresponse()
             assert resp.status == 200
             resp.read()
+        elapsed = time.perf_counter() - started
         conn.close()
-        assert Path(settings["inbox"],"test.bin").read_bytes() == block*8
-        print("Verified 32 MiB received",flush=True)
+        with Path(settings["inbox"], "test.bin").open("rb") as received:
+            for _ in range(chunks):
+                assert received.read(len(block)) == block
+            assert not received.read(1)
+        print(f"Verified {size // 1048576} MiB received in {elapsed:.3f}s ({size / 1048576 / elapsed:.1f} MiB/s over loopback)", flush=True)
         config.unlink()
     assert proc.wait(timeout=32)==0
-    print(mode,result.read_text(),flush=True)
+    sample = result.read_text()
+    if mode == "--measure-transfer":
+        assert sample.endswith(f" private across {chunks} chunks"), "Missing per-chunk memory samples"
+    print(mode, sample, flush=True)
     result.unlink()

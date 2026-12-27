@@ -170,11 +170,21 @@ static class Program
         tray.DoubleClick += (_, _) => Attempt(OpenTransfers);
         if (!measure && args.Length == 0) OpenTransfers();
         using var probe=new System.Windows.Forms.Timer {Interval=4000};
-        if(measure)
+        using var process = measure ? Process.GetCurrentProcess() : null;
+        if(process != null)
         {
-            var process=Process.GetCurrentProcess();
+            long largestPrivateSample = 0;
+            int sampleCount = 0;
             if(warm)
             {
+                hub.Receiving += _ =>
+                {
+                    using var current = Process.GetCurrentProcess();
+                    // The upload writer serializes these calls. Publish the
+                    // measurements for the timer on the UI thread.
+                    Volatile.Write(ref largestPrivateSample, Math.Max(largestPrivateSample, current.PrivateMemorySize64));
+                    Interlocked.Increment(ref sampleCount);
+                };
                 var info=Path.Combine(Path.GetTempPath(),$"Relay-{process.Id}.json");
                 var invite=System.Text.Json.JsonDocument.Parse(hub.Invite("127.0.0.1")).RootElement;
                 File.WriteAllText(info+".tmp",System.Text.Json.JsonSerializer.Serialize(new {invite,port=receiver.Endpoint.Port,inbox}));
@@ -186,8 +196,12 @@ static class Program
                 process.Refresh();
                 if(start==null) { start=process.TotalProcessorTime; probe.Interval=10000; return; }
                 var cpu=(process.TotalProcessorTime-start.Value).TotalMilliseconds;
+                int samples = Volatile.Read(ref sampleCount);
+                string upload = warm
+                    ? $", largest upload sample {Volatile.Read(ref largestPrivateSample) / 1048576.0:F1} MiB private across {samples} chunks"
+                    : "";
                 File.WriteAllText(Path.Combine(Path.GetTempPath(),$"Relay-{process.Id}.txt"),
-                    $"private {process.PrivateMemorySize64/1048576.0:F1} MiB, working set {process.WorkingSet64/1048576.0:F1} MiB, CPU {cpu:F1} ms/10s, threads {process.Threads.Count}");
+                    $"private {process.PrivateMemorySize64/1048576.0:F1} MiB, working set {process.WorkingSet64/1048576.0:F1} MiB, CPU {cpu:F1} ms/10s, threads {process.Threads.Count}{upload}");
                 FormsApp.Exit();
             };
             probe.Start();

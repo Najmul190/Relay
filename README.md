@@ -32,7 +32,7 @@ Download the Relay-LiveContainer artifact from Build iPhone packages. Extract it
 
 The PC keeps a tray icon and a listening socket ready at sign-in. Windows queues the first connection while Relay starts HTTPS on the same socket. After that, the server stays loaded. The queue count refreshes on opening the menu. Transfers and notifications are event-driven. The app does not periodically scan your files or clipboard.
 
-To benchmark, build Release and run `python Windows/measure.py`. This launches two short-lived tray processes on loopback with isolated temporary data. One stays idle and the other takes an authenticated 32 MiB test upload in 4 MiB chunks. The script checks every byte and reads a ten-second idle CPU sample. Private memory measures process-specific committed memory. Working set includes shared runtime and system pages.
+To benchmark, build Release and run `python Windows/measure.py`. This launches two short-lived tray processes on loopback with isolated temporary data. One stays idle and the other takes an authenticated 32 MiB test upload in 4 MiB chunks. The script checks every byte and reports upload throughput through the final server response, the largest private memory sample taken at a chunk boundary, and ten-second idle CPU samples. Loopback throughput measures the receiver on that machine. Measure Wi-Fi throughput on the target devices. Private memory measures process-specific committed memory. Working set includes shared runtime and system pages.
 
 ## Recovery and limitations
 
