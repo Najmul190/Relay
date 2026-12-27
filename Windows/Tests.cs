@@ -41,6 +41,32 @@ static class Tests
             window.RefreshTransfers();
             if (list.Items.Count != 1 || !File.Exists(received))
                 throw new InvalidOperationException("Clearing history should preserve received files.");
+            var registry = new PhoneRegistry(hub.Root);
+            var other = Hub.Digest(new string('b', 64));
+            if (!registry.Add(other)) throw new InvalidOperationException("Unable to create a second phone fixture.");
+            Exception? selectionError = null;
+            using var choose = new System.Windows.Forms.Timer { Interval = 100 };
+            choose.Tick += (_, _) =>
+            {
+                var chooser = Application.OpenForms.Cast<Form>().SingleOrDefault(form => form.Text == "Choose an iPhone · Relay");
+                if (chooser == null) return;
+                choose.Stop();
+                try
+                {
+                    var layout = (TableLayoutPanel)chooser.Controls[0];
+                    var choices = layout.Controls.OfType<ComboBox>().Single();
+                    var submit = (Button)chooser.AcceptButton!;
+                    if (choices.SelectedIndex != -1 || submit.Enabled)
+                        throw new InvalidOperationException("Multiple phones must require an explicit recipient.");
+                    choices.SelectedItem = choices.Items.Cast<TrustedPhone>().Single(phone => phone.Id == other);
+                    submit.PerformClick();
+                }
+                catch (Exception error) { selectionError = error; chooser.Close(); }
+            };
+            choose.Start();
+            var selected = PhoneWindows.Select(hub, window);
+            if (selectionError != null) throw selectionError;
+            if (selected?.Id != other) throw new InvalidOperationException("The selected iPhone should be the only destination.");
             window.Close();
         }
         finally { root.Delete(true); }

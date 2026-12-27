@@ -82,6 +82,12 @@ class Hub
             return phones.List().SelectMany(phone => PendingItems(phone.Id).Select(item => new PendingDelivery(item, phone))).ToArray();
     }
 
+    public int PendingCount()
+    {
+        lock (gate)
+            return phones.List().Sum(phone => Directory.EnumerateFiles(Queue, "*." + phone.Id + ".json").Count());
+    }
+
     Item[] PendingItems(string owner) =>
         Directory.GetFiles(Queue, "*." + owner + ".json")
             .OrderBy(File.GetCreationTimeUtc)

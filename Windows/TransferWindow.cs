@@ -26,6 +26,7 @@ sealed class TransferWindow : Form
     readonly Button clear = new() { Text = "Clear sent history", AutoSize = true };
     readonly Button retry = new() { Text = "Retry selected", AutoSize = true };
     readonly Label title = new() { Text = "Relay", AutoSize = true };
+    TrustedPhone[] devices = [];
     bool copying;
 
     [DllImport("dwmapi.dll")]
@@ -185,15 +186,15 @@ sealed class TransferWindow : Form
 
     object? Selection => transfers.SelectedItems.Count == 0 ? null : transfers.SelectedItems[0].Tag;
 
-    bool AcceptDrop(IDataObject? data) => !copying && hub.Phones().Length > 0 && data?.GetDataPresent(DataFormats.FileDrop) == true;
+    bool AcceptDrop(IDataObject? data) => !copying && devices.Length > 0 && data?.GetDataPresent(DataFormats.FileDrop) == true;
 
     void UpdateActions()
     {
-        bool paired = hub.Phones().Length > 0;
+        bool paired = devices.Length > 0;
         send.Enabled = folder.Enabled = paired && !copying;
         pair.Text = paired ? "Paired iPhones…" : "Pair iPhone…";
         cancel.Enabled = Selection is PendingDelivery;
-        retry.Enabled = !copying && Selection is FailedSend failure && hub.Phones().Any(phone => phone.Id == failure.Phone.Id);
+        retry.Enabled = !copying && Selection is FailedSend failure && devices.Any(phone => phone.Id == failure.Phone.Id);
     }
 
     public void ShowReceiveProgress(ReceiveProgress progress)
@@ -236,7 +237,7 @@ sealed class TransferWindow : Form
         transfers.BeginUpdate();
         try
         {
-            var devices = hub.Phones();
+            devices = hub.Phones();
             var pending = hub.PendingDeliveries();
             connection.Text = devices.Length == 0 ? "Pair your iPhone to start sharing over your local network."
                 : $"{devices.Length} paired · {pending.Length} waiting for pickup";
@@ -274,7 +275,8 @@ sealed class TransferWindow : Form
     async Task QueueFiles(string[] paths, TrustedPhone? recipient = null)
     {
         if (copying || paths.Length == 0) return;
-        recipient ??= PhoneWindows.Select(hub, this);
+        try { recipient ??= PhoneWindows.Select(hub, this); }
+        catch (Exception error) { feedback.Text = error.Message; return; }
         if (recipient == null) return;
         copying = true;
         UpdateActions();

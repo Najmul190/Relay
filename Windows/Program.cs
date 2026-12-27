@@ -61,7 +61,7 @@ static class Program
         {
             int devices = hub.Phones().Length;
             status.Text = devices == 0 ? "Ready to pair" :
-                $"{devices} paired · {hub.PendingDeliveries().Length} pending";
+                $"{devices} paired · {hub.PendingCount()} pending";
         };
         menu.Items.Add(new ToolStripSeparator());
         void Pair()
@@ -155,6 +155,16 @@ static class Program
         {
             try {action();} catch(Exception ex){MessageBox.Show(ex.Message,"Relay");}
         }
+        async Task QueueFromTray(string[] paths)
+        {
+            try
+            {
+                var recipient = PhoneWindows.Select(hub);
+                if (recipient == null) return;
+                await Task.Run(() => { foreach (var path in paths) hub.Enqueue(path, recipient); });
+            }
+            catch (Exception error) { MessageBox.Show(error.Message, "Relay"); }
+        }
         void OpenTransfers()
         {
             if (transfers is not { IsDisposed: false })
@@ -175,19 +185,11 @@ static class Program
         menu.Items.Add("Open received files",null,(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true}));
         menu.Items.Add("Send files…",null,async (_,_)=>{
             using var dialog=new OpenFileDialog {Multiselect=true};
-            if (dialog.ShowDialog() != DialogResult.OK) return;
-            var recipient = PhoneWindows.Select(hub);
-            if (recipient != null)
-                await Task.Run(() => Attempt(() => { foreach (var path in dialog.FileNames) hub.Enqueue(path, recipient); }));
+            if (dialog.ShowDialog() == DialogResult.OK) await QueueFromTray(dialog.FileNames);
         });
         menu.Items.Add("Send folder as ZIP…",null,async (_,_)=>{
             using var dialog=new FolderBrowserDialog();
-            if(dialog.ShowDialog()==DialogResult.OK)
-            {
-                var recipient = PhoneWindows.Select(hub);
-                var source = dialog.SelectedPath;
-                if (recipient != null) await Task.Run(() => Attempt(() => hub.Enqueue(source, recipient)));
-            }
+            if (dialog.ShowDialog() == DialogResult.OK) await QueueFromTray([dialog.SelectedPath]);
         });
         menu.Items.Add("Copy latest received text",null,(_,_)=>Attempt(()=>{
             var file=new DirectoryInfo(inbox).GetFiles("*.txt").OrderByDescending(f=>f.LastWriteTimeUtc).FirstOrDefault();

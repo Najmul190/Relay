@@ -15,11 +15,18 @@ sealed class PhoneRegistry(string root)
 
     static bool ValidId(string id) => Regex.IsMatch(id, @"\A[0-9A-F]{64}\z");
 
+    static string ReadLabel(string path)
+    {
+        // Explorer may be reading the registry while the tray updates it.
+        using var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete));
+        return reader.ReadToEnd();
+    }
+
     string? LegacyId()
     {
         try
         {
-            var value = File.ReadAllText(legacy);
+            var value = ReadLabel(legacy);
             return ValidId(value) ? value : null;
         }
         catch (FileNotFoundException) { return null; }
@@ -39,7 +46,7 @@ sealed class PhoneRegistry(string root)
         if (legacyId != null && !File.Exists(RevokedPath(legacyId)))
         {
             string name;
-            try { name = File.ReadAllText(LegacyLabel(legacyId)); }
+            try { name = ReadLabel(LegacyLabel(legacyId)); }
             catch (FileNotFoundException) { name = "Original iPhone"; }
             catch (DirectoryNotFoundException) { name = "Original iPhone"; }
             result.Add(new TrustedPhone(legacyId, name));
@@ -50,7 +57,7 @@ sealed class PhoneRegistry(string root)
             {
                 var id = Path.GetFileNameWithoutExtension(path);
                 if (!ValidId(id) || id == legacyId || File.Exists(RevokedPath(id))) continue;
-                try { result.Add(new TrustedPhone(id, File.ReadAllText(path))); }
+                try { result.Add(new TrustedPhone(id, ReadLabel(path))); }
                 catch (FileNotFoundException) { /* Revoked by another Relay process. */ }
             }
         }
