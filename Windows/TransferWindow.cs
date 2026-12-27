@@ -26,6 +26,7 @@ sealed class TransferWindow : Form
     TrustedPhone[] devices = [];
     bool copying;
     bool hasHistory;
+    bool refreshing;
 
     public TransferWindow(Hub hub, Action<IWin32Window> managePhones)
     {
@@ -85,6 +86,7 @@ sealed class TransferWindow : Form
         open.Click += (_, _) => OpenPath(hub.Inbox);
         transfers.SelectedIndexChanged += (_, _) =>
         {
+            if (refreshing) return;
             UpdateActions();
             if (!copying && Selection is FailedSend failure) ShowFailure(failure);
             if (!copying && Selection is UndeliveredCopy)
@@ -244,6 +246,8 @@ sealed class TransferWindow : Form
     {
         if (IsDisposed) return;
         var selected = Selection;
+        var focused = transfers.FocusedItem?.Tag;
+        refreshing = true;
         transfers.BeginUpdate();
         try
         {
@@ -274,15 +278,26 @@ sealed class TransferWindow : Form
                 AddRow(delivery.Item.Name, delivery.Status, delivery.PhoneName, delivery.Item.Size, delivery.FinishedUtc.ToLocalTime().ToString("g"), delivery);
             hasHistory = history.Length > 0 || failures.Length > 0;
             foreach (ListViewItem row in transfers.Items)
-                if (Equals(row.Tag, selected) || (row.Tag is FailedSend current && selected is FailedSend prior && current.Id == prior.Id))
-                {
-                    row.Selected = true;
-                    break;
-                }
+            {
+                if (SameRow(row.Tag, selected)) row.Selected = true;
+                if (SameRow(row.Tag, focused)) row.Focused = true;
+            }
         }
         catch (Exception error) { feedback.Text = error.Message; }
-        finally { transfers.EndUpdate(); UpdateActions(); }
+        finally
+        {
+            transfers.EndUpdate();
+            refreshing = false;
+            UpdateActions();
+        }
     }
+
+    static bool SameRow(object? current, object? previous) => (current, previous) switch
+    {
+        (PendingDelivery a, PendingDelivery b) => a.Item.Id == b.Item.Id && a.Phone.Id == b.Phone.Id,
+        (FailedSend a, FailedSend b) => a.Id == b.Id,
+        _ => Equals(current, previous)
+    };
 
     void AddRow(string name, string status, string phone, long bytes, string date, object value)
     {

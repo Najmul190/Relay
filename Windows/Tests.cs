@@ -28,12 +28,16 @@ static class Tests
             if (progress.Visible) throw new InvalidOperationException("The progress bar should hide after delivery.");
             if (screenshot != null) Capture(window, screenshot);
             var original = hub.Phones().Single();
+            list.Items[0].Selected = true;
+            list.Items[0].Focused = true;
             hub.SetAccess(original, PhoneAccess.SendOnly);
             window.RefreshTransfers();
             var send = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
                 .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Send files…");
             if (send.Enabled || list.Items[0].SubItems[1].Text != "Paused")
                 throw new InvalidOperationException("A send-only phone should pause its queue and disable new sends.");
+            if (!list.Items[0].Selected || !list.Items[0].Focused)
+                throw new InvalidOperationException("Refreshing an existing delivery should keep its selection and keyboard focus.");
             hub.SetAccess(original, PhoneAccess.Both);
             window.RefreshTransfers();
             if (!send.Enabled || list.Items[0].SubItems[1].Text != "Waiting")
@@ -102,6 +106,13 @@ static class Tests
                 .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Save local copy…");
             if (!recovery.Enabled || !recovery.Visible)
                 throw new InvalidOperationException("Staged files for removed phones should have a local recovery action.");
+            var feedback = window.Controls[0].Controls.OfType<Label>()
+                .Single(label => label.Text.StartsWith("This iPhone is no longer paired.", StringComparison.Ordinal));
+            const string saved = "Saved a local copy.";
+            feedback.Text = saved;
+            window.RefreshTransfers();
+            if (!recovery.Enabled || feedback.Text != saved)
+                throw new InvalidOperationException("Refreshing a staged file should keep its recovery action and status message.");
             window.Close();
         }
         finally { root.Delete(true); }
