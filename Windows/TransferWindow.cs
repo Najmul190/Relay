@@ -21,6 +21,7 @@ sealed class TransferWindow : Form
     readonly Button cancel = new() { Text = "Cancel delivery", AutoSize = true };
     readonly Button clear = new() { Text = "Clear history", AutoSize = true };
     readonly Button retry = new() { Text = "Retry selected", AutoSize = true };
+    readonly Button recover = new() { Text = "Save local copy…", AutoSize = true, Visible = false };
     readonly Label title = new() { Text = "Relay", AutoSize = true };
     TrustedPhone[] devices = [];
     bool copying;
@@ -58,6 +59,7 @@ sealed class TransferWindow : Form
         var footer = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 0) };
         footer.Controls.Add(cancel);
         footer.Controls.Add(retry);
+        footer.Controls.Add(recover);
         footer.Controls.Add(clear);
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(connection, 0, 1);
@@ -85,6 +87,8 @@ sealed class TransferWindow : Form
         {
             UpdateActions();
             if (!copying && Selection is FailedSend failure) ShowFailure(failure);
+            if (!copying && Selection is UndeliveredCopy)
+                feedback.Text = "This iPhone is no longer paired. Save the staged file to a folder or discard the staged copy.";
         };
         transfers.DoubleClick += (_, _) => OpenSelection();
         transfers.KeyDown += (_, e) =>
@@ -101,6 +105,13 @@ sealed class TransferWindow : Form
                         "Dismiss failure", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                     hub.DismissFailure(failure.Id);
                     feedback.Text = "Failed attempt dismissed.";
+                }
+                else if (Selection is UndeliveredCopy copy)
+                {
+                    if (MessageBox.Show(this, $"Discard Relay’s staged copy of {copy.Item.Name}? Save a local copy first if you need the file.",
+                        "Discard queued copy", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                    hub.DiscardUndeliveredCopy(copy);
+                    feedback.Text = "Staged copy discarded.";
                 }
                 else if (Selection is PendingDelivery delivery)
                 {
@@ -122,6 +133,10 @@ sealed class TransferWindow : Form
         retry.Click += async (_, _) =>
         {
             if (Selection is FailedSend failure) await RetrySend(failure);
+        };
+        recover.Click += async (_, _) =>
+        {
+            if (Selection is UndeliveredCopy copy) await SaveLocalCopy(copy);
         };
         foreach (var control in new Control[] { this, transfers })
         {
@@ -178,8 +193,15 @@ sealed class TransferWindow : Form
         bool paired = devices.Length > 0;
         send.Enabled = folder.Enabled = HasReceiver && !copying;
         pair.Text = paired ? "Paired iPhones…" : "Pair iPhone…";
-        cancel.Text = Selection is FailedSend ? "Dismiss failure" : "Cancel delivery";
-        cancel.Enabled = !copying && (Selection is PendingDelivery or FailedSend);
+        cancel.Text = Selection switch
+        {
+            FailedSend => "Dismiss failure",
+            UndeliveredCopy => "Discard copy",
+            _ => "Cancel delivery"
+        };
+        cancel.Enabled = !copying && (Selection is PendingDelivery or FailedSend or UndeliveredCopy);
+        recover.Visible = Selection is UndeliveredCopy;
+        recover.Enabled = !copying && recover.Visible;
         retry.Enabled = !copying && Selection is FailedSend failure &&
             devices.Any(phone => phone.Id == failure.PhoneId && phone.CanReceiveFromPc);
         clear.Enabled = !copying && hasHistory;
@@ -235,6 +257,8 @@ sealed class TransferWindow : Form
             foreach (var delivery in pending)
                 AddRow(delivery.Item.Name, delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
                     delivery.Phone.Name, delivery.Item.Size, "", delivery);
+            foreach (var copy in hub.UndeliveredCopies())
+                AddRow(copy.Item.Name, "Undelivered", "Unpaired iPhone", copy.Item.Size, copy.QueuedUtc.ToLocalTime().ToString("g"), copy);
             var failures = hub.SendFailures(100);
             foreach (var failure in failures)
             {
@@ -311,6 +335,7 @@ sealed class TransferWindow : Form
     {
         if (Selection is string path) OpenPath(path);
         else if (Selection is FailedSend failure) ShowFailure(failure);
+        else if (Selection is UndeliveredCopy copy) _ = SaveLocalCopy(copy);
     }
 
     void ShowFailure(FailedSend failure)
@@ -340,6 +365,31 @@ sealed class TransferWindow : Form
         {
             copying = false;
             if (!IsDisposed) RefreshTransfers();
+        }
+    }
+
+    async Task SaveLocalCopy(UndeliveredCopy copy)
+    {
+        if (copying) return;
+        using var dialog = new FolderBrowserDialog { Description = "Choose where to save the staged file", UseDescriptionForTitle = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        string folder = dialog.SelectedPath;
+        copying = true;
+        feedback.Text = $"Saving {copy.Item.Name}…";
+        UpdateActions();
+        try
+        {
+            var saved = await Task.Run(() => hub.SaveUndeliveredCopy(copy, folder));
+            if (!IsDisposed) feedback.Text = $"Saved {saved}. The staged copy is still available in Relay.";
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed) feedback.Text = error.Message;
+        }
+        finally
+        {
+            copying = false;
+            if (!IsDisposed) UpdateActions();
         }
     }
 

@@ -7,6 +7,7 @@ using System.Buffers;
 
 record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
 record PendingDelivery(Item Item, TrustedPhone Phone);
+record UndeliveredCopy(Item Item, string FormerOwner, DateTime QueuedUtc);
 record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc, string PhoneName);
 record ReceiveProgress(string Name, long Completed, long Total, double BytesPerSecond);
 class Hub
@@ -103,6 +104,106 @@ class Hub
             .Select(path => JsonSerializer.Deserialize<Item>(File.ReadAllText(path))!)
             .ToArray();
 
+    public UndeliveredCopy[] UndeliveredCopies()
+    {
+        lock (gate)
+        {
+            var paired = phones.List().Select(phone => phone.Id).ToHashSet(StringComparer.Ordinal);
+            var copies = new List<UndeliveredCopy>();
+            foreach (var path in Directory.EnumerateFiles(Queue, "*.json"))
+            {
+                var parts = Path.GetFileNameWithoutExtension(path).Split('.');
+                if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "D", out var id) ||
+                    !PhoneRegistry.ValidId(parts[1]) || paired.Contains(parts[1])) continue;
+                try
+                {
+                    var item = JsonSerializer.Deserialize<Item>(File.ReadAllText(path));
+                    if (item?.Id == id && File.Exists(Path.Combine(Queue, id.ToString())))
+                        copies.Add(new UndeliveredCopy(item, parts[1], File.GetCreationTimeUtc(path)));
+                }
+                catch (FileNotFoundException) { /* The record may have changed while Relay was open. */ }
+                catch (JsonException) { /* Leave unreadable records on disk for manual recovery. */ }
+            }
+            return copies.OrderByDescending(copy => copy.QueuedUtc).ToArray();
+        }
+    }
+
+    public string SaveUndeliveredCopy(UndeliveredCopy copy, string folder)
+    {
+        folder = Path.GetFullPath(folder);
+        if (!Directory.Exists(folder) || Inside(Root, folder))
+            throw new IOException("Choose an existing destination outside Relay's app data.");
+        if (!PhoneRegistry.ValidId(copy.FormerOwner))
+            throw new InvalidOperationException("This queued copy has an invalid owner.");
+
+        Item item;
+        string payload;
+        lock (gate)
+        {
+            if (phones.Contains(copy.FormerOwner))
+                throw new InvalidOperationException("This iPhone is paired again. Its copy stays in the active queue.");
+            var meta = Path.Combine(Queue, $"{copy.Item.Id}.{copy.FormerOwner}.json");
+            if (!File.Exists(meta))
+                throw new InvalidOperationException("This queued copy is no longer available.");
+            item = JsonSerializer.Deserialize<Item>(File.ReadAllText(meta))
+                ?? throw new IOException("Relay could not read the queued file details.");
+            if (item.Id != copy.Item.Id || !ValidFileName(item.Name))
+                throw new IOException("The queued file has invalid metadata.");
+            payload = Path.Combine(Queue, item.Id.ToString());
+            if (File.GetAttributes(payload).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException("Relay cannot export a linked queue file.");
+        }
+
+        var staged = Path.Combine(folder, $".relay-recovery-{Guid.NewGuid():N}.tmp");
+        using (File.Open(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        try
+        {
+            // Use the platform copy so it can preserve alternate data streams,
+            // including Mark of the Web on Windows destinations that support it.
+            File.Copy(payload, staged, overwrite: true);
+            using (var saved = File.OpenRead(staged))
+            {
+                if (saved.Length != item.Size)
+                    throw new IOException("The staged file size does not match its delivery record.");
+                if (item.Sha256 != null &&
+                    !string.Equals(Convert.ToHexString(SHA256.HashData(saved)), item.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The staged copy failed its integrity check.");
+            }
+
+            for (int i = 1; ; i++)
+            {
+                string name = item.Name;
+                if (i > 1)
+                {
+                    string suffix = $" ({i})";
+                    string extension = Path.GetExtension(item.Name);
+                    if (extension.Length + suffix.Length >= 255) extension = "";
+                    string stem = Path.GetFileNameWithoutExtension(item.Name);
+                    name = stem[..Math.Min(stem.Length, 255 - extension.Length - suffix.Length)] + suffix + extension;
+                }
+                var destination = Path.Combine(folder, name);
+                try { File.Move(staged, destination); return destination; }
+                catch (IOException) when (File.Exists(destination) || Directory.Exists(destination)) { }
+            }
+        }
+        finally
+        {
+            if (File.Exists(staged))
+            {
+                File.SetAttributes(staged, FileAttributes.Normal);
+                File.Delete(staged);
+            }
+        }
+    }
+
+    public void DiscardUndeliveredCopy(UndeliveredCopy copy)
+    {
+        if (!PhoneRegistry.ValidId(copy.FormerOwner) ||
+            !FinishDelivery(copy.Item.Id, copy.FormerOwner, "Cancelled", paired: false))
+            throw new InvalidOperationException("This copy is no longer in the unpaired queue.");
+        QueueChanged?.Invoke();
+    }
+
     public void CancelDelivery(PendingDelivery delivery)
     {
         if (FinishDelivery(delivery.Item.Id, delivery.Phone.Id, "Cancelled")) QueueChanged?.Invoke();
@@ -135,12 +236,12 @@ class Hub
         QueueChanged?.Invoke();
     }
 
-    bool FinishDelivery(Guid id, string owner, string status)
+    bool FinishDelivery(Guid id, string owner, string status, bool paired = true)
     {
         var path = Path.Combine(Queue, id.ToString());
         lock (gate)
         {
-            if (!phones.Contains(owner)) return false;
+            if (phones.Contains(owner) != paired) return false;
             var meta = path + "." + owner + ".json";
             if (!File.Exists(meta)) return false;
             failedSends.Remove(id);
@@ -430,10 +531,14 @@ class Hub
         finally { ArrayPool<byte>.Shared.Return(buffer, clearArray:true); }
     }
 
+    static bool ValidFileName(string? name) =>
+        name is { Length: > 0 and <= 255 } && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+        name.TrimEnd(' ','.') == name && !Regex.IsMatch(name,
+            @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)", RegexOptions.IgnoreCase);
+
     async Task<IResult> Upload(Guid id,long offset,long size,string name,string? digest,HttpRequest request)
     {
-        if (name.Length is 0 or >180 || name.IndexOfAny(Path.GetInvalidFileNameChars())>=0 ||
-            name.TrimEnd(' ','.')!=name || Regex.IsMatch(name,@"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)",RegexOptions.IgnoreCase)
+        if (name.Length > 180 || !ValidFileName(name)
             || (digest != null && !Regex.IsMatch(digest,@"\A[0-9A-Fa-f]{64}\z"))
             || size<0 || offset<0 || offset>size || request.ContentLength is not long length ||
             length>8*1024*1024 || length>size-offset) return Results.BadRequest();

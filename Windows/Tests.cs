@@ -94,6 +94,14 @@ static class Tests
                 .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Retry selected");
             if (!retry.Enabled || failure.SubItems[0].Text != "Missing.txt")
                 throw new InvalidOperationException("Expected a failed send with a retry action.");
+            hub.Enqueue(received, original);
+            hub.Revoke(original);
+            window.RefreshTransfers();
+            list.Items.Cast<ListViewItem>().Single(row => row.SubItems[1].Text == "Undelivered").Selected = true;
+            var recovery = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Save local copy…");
+            if (!recovery.Enabled || !recovery.Visible)
+                throw new InvalidOperationException("Staged files for removed phones should have a local recovery action.");
             window.Close();
         }
         finally { root.Delete(true); }
@@ -296,6 +304,7 @@ static class Tests
         client.DefaultRequestHeaders.Authorization=new("Bearer",new string('a',64));
         Check((await client.GetFromJsonAsync<Item[]>("/queue"))!.Single().Id == item.Id);
         Check((await client.GetAsync("/queue/"+secondId)).StatusCode==HttpStatusCode.NotFound);
+        Check(hub.UndeliveredCopies().Length == 0);
         hub.Revoke(originalPhone);
         Check(!File.Exists(originalTrust));
         Check((await client.GetAsync("/queue")).StatusCode==HttpStatusCode.Unauthorized);
@@ -311,6 +320,25 @@ static class Tests
         Check(hub.Phones().Single().Id == secondPhone.Id);
         client.DefaultRequestHeaders.Authorization=new("Bearer",new string('b',64));
         Check(hub.PendingDeliveries().Single().Item.Id == secondId);
+        Check((await client.GetAsync("/queue/"+item.Id)).StatusCode==HttpStatusCode.NotFound);
+        var unclaimed = new Hub(hub.Root, hub.Inbox).UndeliveredCopies().Single();
+        Check(unclaimed.Item.Id == item.Id);
+        var export = Directory.CreateDirectory(Path.Combine(root.FullName, "Recovery")).FullName;
+        var existing = Path.Combine(export, item.Name);
+        File.WriteAllText(existing, "An existing file");
+        var saved = hub.SaveUndeliveredCopy(unclaimed, export);
+        Check(saved != existing && File.ReadAllText(existing) == "An existing file");
+        Check(File.ReadAllText(saved) == "abcdef");
+        Check(File.ReadAllText(saved + ":Zone.Identifier").Contains("ZoneId=3"));
+        Check(hub.UndeliveredCopies().Single().Item.Id == item.Id);
+        File.WriteAllText(Path.Combine(hub.Queue, item.Id.ToString()), "ABCDEF");
+        bool failedIntegrity = false;
+        try { hub.SaveUndeliveredCopy(unclaimed, export); }
+        catch (IOException error) when (error.Message.Contains("integrity check")) { failedIntegrity = true; }
+        Check(failedIntegrity && Directory.GetFiles(export).Length == 2);
+        hub.DiscardUndeliveredCopy(unclaimed);
+        Check(hub.UndeliveredCopies().Length == 0 && !File.Exists(Path.Combine(hub.Queue, item.Id.ToString())));
+        Check(File.ReadAllText(saved) == "abcdef" && File.ReadAllText(file) == "abcdef");
         var zip=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
         Check(zip.Name=="inbox.zip");
         using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync("/queue/"+zip.Id)))) Check(archive.Entries.Count==3);
@@ -327,7 +355,8 @@ static class Tests
         Check(hub.PendingDeliveries().Length==0 && File.Exists(file));
         Check((await client.GetAsync("/queue/"+cancelled.Item.Id)).StatusCode==HttpStatusCode.NotFound);
         var history=hub.DeliveryHistory(10);
-        Check(history.Length==2 && history.Single(entry=>entry.Item.Id==zip.Id).Status=="Sent" &&
+        Check(history.Length==3 && history.Single(entry=>entry.Item.Id==zip.Id).Status=="Sent" &&
+            history.Single(entry=>entry.Item.Id==item.Id).Status=="Cancelled" &&
             history.Single(entry=>entry.Item.Id==cancelled.Item.Id).Status=="Cancelled");
         hub.ClearHistory();
         Check(hub.DeliveryHistory(10).Length==0 && File.Exists(file));
