@@ -7,7 +7,7 @@ using System.Buffers;
 using System.Globalization;
 
 record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
-record PendingDelivery(Item Item, TrustedPhone Phone);
+record PendingDelivery(Item Item, TrustedPhone Phone, bool IsAvailable = true);
 record UndeliveredCopy(Item Item, string FormerOwner, DateTime QueuedUtc);
 record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc, string PhoneName);
 readonly record struct IncomingTransfer(string OwnerId, Guid UploadId);
@@ -96,7 +96,7 @@ class Hub
 
     public PendingDelivery[] PendingDeliveries() => PendingDeliveries(out _);
 
-    public PendingDelivery[] PendingDeliveries(out int unavailable)
+    public PendingDelivery[] PendingDeliveries(out int unavailable, bool includeUnavailable = false)
     {
         lock (gate)
         {
@@ -104,30 +104,37 @@ class Hub
             var deliveries = new List<PendingDelivery>();
             foreach (var phone in phones.List())
             {
-                var items = PendingItems(phone.Id, out int skipped);
+                var unavailableItems = includeUnavailable ? new List<Item>() : null;
+                var items = PendingItems(phone.Id, out int skipped, unavailableItems: unavailableItems);
                 unavailable += skipped;
                 deliveries.AddRange(items.Select(item => new PendingDelivery(item, phone)));
+                if (unavailableItems != null)
+                    deliveries.AddRange(unavailableItems.Select(item => new PendingDelivery(item, phone, IsAvailable: false)));
             }
             return deliveries.ToArray();
         }
     }
 
-    Item[] PendingItems(string owner, out int unavailable, List<Guid>? unavailableIds = null)
+    Item[] PendingItems(string owner, out int unavailable, List<Guid>? unavailableIds = null, List<Item>? unavailableItems = null)
     {
         unavailable = 0;
         var items = new List<Item>();
         foreach (var path in Directory.EnumerateFiles(Queue, "*." + owner + ".json").OrderBy(File.GetCreationTimeUtc))
         {
+            Item? validated = null;
             try
             {
                 var item = JsonSerializer.Deserialize<Item>(File.ReadAllText(path));
                 if (item != null && item.Name is { Length: > 0 } name && name is not ("." or "..") &&
                     !name.Contains('/') && !name.Contains('\0') && item.Size >= 0 &&
-                    string.Equals(Path.GetFileName(path), $"{item.Id}.{owner}.json", StringComparison.OrdinalIgnoreCase) &&
-                    new FileInfo(Path.Combine(Queue, item.Id.ToString())).Length == item.Size)
+                    string.Equals(Path.GetFileName(path), $"{item.Id}.{owner}.json", StringComparison.OrdinalIgnoreCase))
                 {
-                    items.Add(item);
-                    continue;
+                    validated = item;
+                    if (new FileInfo(Path.Combine(Queue, item.Id.ToString())).Length == item.Size)
+                    {
+                        items.Add(item);
+                        continue;
+                    }
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -135,6 +142,7 @@ class Hub
                 // Preserve the record and any bytes so the owner can recover them.
             }
             unavailable++;
+            if (validated != null) unavailableItems?.Add(validated);
             if (unavailableIds != null && Guid.TryParseExact(
                 Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(path)), "D", out var id))
                 unavailableIds.Add(id);

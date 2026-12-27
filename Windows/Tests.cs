@@ -285,6 +285,29 @@ static class Tests
             ExpectMissing(() => explorer.Enqueue(Path.Combine(root.FullName, "Missing from Explorer.txt"), phone));
             WaitForWindow(() => list.Items.Cast<ListViewItem>().Any(row => row.Text == "Missing from Explorer.txt" &&
                 row.SubItems[1].Text == "Failed"), "A failed send from Explorer should appear in the open window.");
+
+            var delivery = hub.PendingDeliveries().Single(entry => entry.Item.Name == "From Explorer.txt");
+            var staged = Path.Combine(hub.Queue, delivery.Item.Id.ToString());
+            File.Delete(staged);
+            window.RefreshTransfers();
+            var unavailable = list.Items.Cast<ListViewItem>().Single(row => row.Text == "From Explorer.txt");
+            unavailable.Selected = true;
+            var cancel = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Cancel delivery");
+            if (unavailable.SubItems[1].Text != "Unavailable" || unavailable.SubItems[2].Text != phone.Name || !cancel.Enabled ||
+                unavailable.Tag is not PendingDelivery { IsAvailable: false } unavailableDelivery)
+                throw new InvalidOperationException("An unavailable delivery should show its recipient and offer cancellation.");
+            File.Copy(explorerFile, staged);
+            window.RefreshTransfers();
+            var restored = list.Items.Cast<ListViewItem>().Single(row => row.Text == "From Explorer.txt");
+            if (restored.SubItems[1].Text != "Waiting" || !restored.Selected)
+                throw new InvalidOperationException("Restoring a staged file should make the same selected delivery available again.");
+            File.Delete(staged);
+            hub.CancelDelivery(unavailableDelivery);
+            window.RefreshTransfers();
+            if (File.ReadAllText(explorerFile) != "Explorer file" || hub.PendingDeliveries().Single().Item.Name != "First.txt" ||
+                !list.Items.Cast<ListViewItem>().Any(row => row.Text == "From Explorer.txt" && row.SubItems[1].Text == "Cancelled"))
+                throw new InvalidOperationException("Cancelling an unavailable delivery should preserve its source and other queued files.");
             window.Close();
         }
         finally { root.Delete(true); }

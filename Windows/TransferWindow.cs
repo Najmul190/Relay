@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 
 sealed class TransferWindow : Form
 {
+    const string UnavailableHelp = "Relay can’t use the staged copy. If it can’t be restored, cancel this delivery and send the original file again.";
     enum TransferFilter { All, Pending, Received, History }
     sealed record ReceiveSample(ReceiveProgress Progress, long UpdatedAt);
 
@@ -145,6 +146,9 @@ sealed class TransferWindow : Form
             if (!copying && Selection is FailedSend failure) ShowFailure(failure);
             if (!copying && Selection is UndeliveredCopy)
                 feedback.Text = "This iPhone is no longer paired. Save the staged file to a folder or discard the staged copy.";
+            if (!copying && Selection is PendingDelivery { IsAvailable: false })
+                feedback.Text = UnavailableHelp;
+            else if (feedback.Text == UnavailableHelp) feedback.Text = "";
         };
         transfers.DoubleClick += (_, _) => OpenSelection(revealFile);
         transfers.KeyDown += (_, e) =>
@@ -180,9 +184,13 @@ sealed class TransferWindow : Form
                 }
                 else if (Selection is PendingDelivery delivery)
                 {
-                    if (MessageBox.Show(this, $"Remove {delivery.Item.Name} from the queue for {delivery.Phone.Name}? A transfer already underway may still finish. The original stays in place.",
-                        "Cancel delivery", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    var detail = delivery.IsAvailable ? "A transfer already underway may still finish." :
+                        "This removes the queued entry and any remaining staged bytes.";
+                    if (MessageBox.Show(this, $"Remove {delivery.Item.Name} from the queue for {delivery.Phone.Name}? {detail} The original stays in place.",
+                        "Cancel delivery", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                        delivery.IsAvailable ? MessageBoxDefaultButton.Button1 : MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                     hub.CancelDelivery(delivery);
+                    if (!delivery.IsAvailable) feedback.Text = "Unavailable delivery cancelled.";
                 }
                 RefreshTransfers();
             }
@@ -450,9 +458,9 @@ sealed class TransferWindow : Form
         try
         {
             devices = hub.Phones();
-            var pending = hub.PendingDeliveries(out int unavailable);
+            var pending = hub.PendingDeliveries(out int unavailable, includeUnavailable: true);
             connection.Text = devices.Length == 0 ? "Pair your iPhone to start sharing over your local network."
-                : $"{devices.Length} paired · {pending.Length} waiting for pickup";
+                : $"{devices.Length} paired · {pending.Count(delivery => delivery.IsAvailable)} waiting for pickup";
             if (unavailable > 0)
                 connection.Text += $" · {unavailable} unavailable";
             if (!copying && feedback.Text.Length == 0 && HasReceiver)
@@ -466,7 +474,7 @@ sealed class TransferWindow : Form
             if (view is TransferFilter.All or TransferFilter.Pending)
             {
                 foreach (var delivery in pending.Where(delivery => MatchesName(delivery.Item.Name)))
-                    AddRow(delivery.Item.Name, delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
+                    AddRow(delivery.Item.Name, !delivery.IsAvailable ? "Unavailable" : delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
                         delivery.Phone.Name, delivery.Item.Size, "", delivery);
                 foreach (var copy in hub.UndeliveredCopies().Where(copy => MatchesName(copy.Item.Name)))
                     AddRow(copy.Item.Name, "Undelivered", "Unpaired iPhone", copy.Item.Size,
@@ -519,6 +527,7 @@ sealed class TransferWindow : Form
             transfers.EndUpdate();
             refreshing = false;
             UpdateActions();
+            if (feedback.Text == UnavailableHelp && Selection is not PendingDelivery { IsAvailable: false }) feedback.Text = "";
         }
     }
 
