@@ -64,16 +64,14 @@ final class ShareViewController: UIViewController {
     func stage(_ provider:NSItemProvider,in dir:URL) async throws -> URL {
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) &&
             !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            let value = try await provider.loadItem(forTypeIdentifier:UTType.url.identifier,options:nil)
-            if let link = value as? URL, !link.isFileURL {
+            if let link = try await loadUploadValue(from: provider, type: UTType.url.identifier, as: URL.self), !link.isFileURL {
                 let out = dir.appendingPathComponent("Link.txt")
                 try link.absoluteString.write(to:out,atomically:true,encoding:.utf8)
                 return out
             }
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) && provider.suggestedName == nil {
-            let value = try await provider.loadItem(forTypeIdentifier:UTType.plainText.identifier,options:nil)
-            if let text = value as? String {
+            if let text = try await loadUploadValue(from: provider, type: UTType.plainText.identifier, as: String.self) {
                 let out = dir.appendingPathComponent("Clipboard.txt")
                 try text.write(to:out,atomically:true,encoding:.utf8)
                 return out

@@ -65,4 +65,43 @@ final class UploadFileProviderTests: XCTestCase {
         XCTAssertEqual(staged.lastPathComponent, "Staged.txt")
         XCTAssertEqual(try Data(contentsOf: staged), contents)
     }
+
+    @MainActor
+    func testCancellingSharedTextDoesNotWaitForTheProvider() async {
+        let type = UTType.plainText.identifier
+        let started = expectation(description: "Provider received a request for shared text")
+        let finished = expectation(description: "Shared text was cancelled before the provider replied")
+        let callback = OSAllocatedUnfairLock<((NSSecureCoding?, Error?) -> Void)?>(uncheckedState: nil)
+        let provider = NSItemProvider()
+        provider.registerItem(forTypeIdentifier: type) { reply, _, _ in
+            callback.withLockUnchecked { $0 = reply }
+            started.fulfill()
+        }
+
+        let attempt = Task { @MainActor in
+            defer { finished.fulfill() }
+            do {
+                _ = try await loadUploadValue(from: provider, type: type, as: String.self)
+                XCTFail("Cancelled shared text must not be returned for upload.")
+            } catch is CancellationError { }
+            catch { XCTFail("Unexpected error: \(error)") }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        attempt.cancel()
+        await fulfillment(of: [finished], timeout: 5)
+        callback.withLockUnchecked { $0 }?("This arrived after cancellation" as NSString, nil)
+        await attempt.value
+    }
+
+    func testProviderTextAndWebLinksStillLoadAsNativeValues() async throws {
+        let note = "Résumé from Relay\nSecond line"
+        let text = NSItemProvider(item: note as NSString, typeIdentifier: UTType.plainText.identifier)
+        let loadedNote = try await loadUploadValue(from: text, type: UTType.plainText.identifier, as: String.self)
+        XCTAssertEqual(loadedNote, note)
+
+        let address = try XCTUnwrap(URL(string: "https://example.test/relay"))
+        let link = NSItemProvider(item: address as NSURL, typeIdentifier: UTType.url.identifier)
+        let loadedLink = try await loadUploadValue(from: link, type: UTType.url.identifier, as: URL.self)
+        XCTAssertEqual(loadedLink, address)
+    }
 }
