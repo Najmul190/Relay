@@ -15,6 +15,15 @@ using Microsoft.Win32;
 using QRCoder;
 
 sealed record QueueRow(Guid Id, string Name, string Meta);
+sealed record MessageRow(
+    Guid Id,
+    string Preview,
+    string Meta,
+    string? LinkUrl,
+    Visibility LinkVisibility,
+    string? SavedPath,
+    Visibility SaveVisibility,
+    Visibility OpenLocationVisibility);
 sealed record ReceivedRow(
     string FullPath,
     string Name,
@@ -185,6 +194,7 @@ public partial class RelayWindow : Window
         UpdatePreferenceLabels();
         UpdateIntegrationStatus();
         RefreshQueue();
+        RefreshMessages();
         RefreshReceived();
         UpdateActiveTab();
 
@@ -408,6 +418,83 @@ public partial class RelayWindow : Window
         ClearQueueButton.Visibility = items.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
         QueueEmptyText.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         QueueList.ItemsSource = items.Select(i => new QueueRow(i.Id, i.Name, $"{FormatSize(i.Size)} · {FormatKind(i.Kind, i.Name)}")).ToArray();
+    }
+
+    void RefreshMessages()
+    {
+        var messages = hub.ListMessages();
+        MessagesSection.Visibility = messages.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        MessagesHeading.Text = $"Messages from iPhone ({messages.Length})";
+        MessagesList.ItemsSource = messages.Select(m =>
+        {
+            var firstLine = m.Text.Trim().Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? m.Text;
+            var preview = firstLine.Length > 100 ? firstLine[..100] + "…" : firstLine;
+            var trimmed = m.Text.Trim();
+            string? link = null;
+            if (trimmed.Length is > 0 and <= 2048 && !trimmed.Any(char.IsWhiteSpace) &&
+                Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+                link = uri.AbsoluteUri;
+            var hasSaved = !string.IsNullOrEmpty(m.SavedPath) && File.Exists(m.SavedPath);
+            var meta = hasSaved
+                ? $"{m.ReceivedUtc.ToLocalTime():g} · Saved as {Path.GetFileName(m.SavedPath)}"
+                : $"{m.ReceivedUtc.ToLocalTime():g}";
+            return new MessageRow(
+                m.Id,
+                preview,
+                meta,
+                link,
+                link != null ? Visibility.Visible : Visibility.Collapsed,
+                m.SavedPath,
+                hasSaved ? Visibility.Collapsed : Visibility.Visible,
+                hasSaved ? Visibility.Visible : Visibility.Collapsed);
+        }).ToArray();
+    }
+
+    void ViewMessage_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: Guid id })
+        {
+            var msg = hub.ListMessages().FirstOrDefault(m => m.Id == id);
+            if (msg != null) MessageDialog.ShowMessage(hub, msg);
+        }
+    }
+
+    void CopyMessage_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: Guid id })
+        {
+            var msg = hub.ListMessages().FirstOrDefault(m => m.Id == id);
+            if (msg != null)
+            {
+                System.Windows.Clipboard.SetText(msg.Text);
+                ShowBanner("Copied message to clipboard.", isError: false);
+            }
+        }
+    }
+
+    void SaveMessageTxt_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: Guid id })
+        {
+            try
+            {
+                var path = hub.SaveMessageAsText(id);
+                ShowBanner($"Saved as {Path.GetFileName(path)}.", isError: false);
+                RefreshMessages();
+                RefreshReceived();
+            }
+            catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
+        }
+    }
+
+    void DeleteMessage_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: Guid id })
+        {
+            hub.DeleteMessage(id);
+            RefreshMessages();
+        }
     }
 
     void RefreshReceived()

@@ -86,8 +86,8 @@ final class ShareViewController: UIViewController {
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                     defer { try? FileManager.default.removeItem(at: dir) }
-                    let url = try await stage(provider, in: dir)
-                    try await client.send(url) { value, fraction in
+                    let staged = try await stage(provider, in: dir)
+                    try await client.send(staged.url, kind: staged.kind) { value, fraction in
                         Task { @MainActor in
                             self.statusLabel.text = value
                             if let fraction {
@@ -112,14 +112,14 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    func stage(_ provider: NSItemProvider, in dir: URL) async throws -> URL {
+    func stage(_ provider: NSItemProvider, in dir: URL) async throws -> (url: URL, kind: String) {
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) &&
             !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             let value = try await provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil)
             if let link = value as? URL, !link.isFileURL {
                 let out = dir.appendingPathComponent("Link.txt")
                 try link.absoluteString.write(to: out, atomically: true, encoding: .utf8)
-                return out
+                return (out, "text")
             }
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) && provider.suggestedName == nil {
@@ -127,7 +127,7 @@ final class ShareViewController: UIViewController {
             if let text = value as? String {
                 let out = dir.appendingPathComponent("Clipboard.txt")
                 try text.write(to: out, atomically: true, encoding: .utf8)
-                return out
+                return (out, "text")
             }
         }
         guard let type = provider.registeredTypeIdentifiers.first(where: { $0 != UTType.fileURL.identifier }) ?? provider.registeredTypeIdentifiers.first else {
@@ -139,7 +139,7 @@ final class ShareViewController: UIViewController {
                     guard let url else { throw error ?? Failure("Cannot read shared file.") }
                     let dest = dir.appendingPathComponent(url.lastPathComponent)
                     try FileManager.default.copyItem(at: url, to: dest)
-                    continuation.resume(returning: dest)
+                    continuation.resume(returning: (dest, "file"))
                 } catch { continuation.resume(throwing: error) }
             }
         }

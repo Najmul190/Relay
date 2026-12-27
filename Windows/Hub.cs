@@ -6,13 +6,16 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 
 record Item(Guid Id, string Name, long Size, string Kind);
+record ReceivedMessage(Guid Id, string Text, DateTime ReceivedUtc, string? SavedPath = null);
 class Hub
 {
     public const int Port = 48731;
+    public const long MaxInlineTextBytes = 8192;
     public readonly string Root, Queue;
     public string Inbox { get; private set; }
-    readonly string trust;
+    readonly string trust, messagesFile;
     public event Action<string>? Received;
+    public event Action<ReceivedMessage>? MessageReceived;
     public event Action? StateChanged;
     readonly object gate = new();
     readonly SemaphoreSlim writer = new(1);
@@ -27,6 +30,7 @@ class Hub
         Inbox = Directory.CreateDirectory(inbox).FullName;
         Queue = Directory.CreateDirectory(Path.Combine(root,"queue")).FullName;
         trust = Path.Combine(root,"phone");
+        messagesFile = Path.Combine(root,"messages.json");
         identity=new Lazy<X509Certificate2>(()=>OpenIdentity(Path.Combine(root,"identity.pfx")));
     }
     static X509Certificate2 OpenIdentity(string path)
@@ -101,6 +105,57 @@ class Hub
         }
         if (removed > 0) StateChanged?.Invoke();
         return removed;
+    }
+    public ReceivedMessage[] ListMessages()
+    {
+        lock (gate)
+        {
+            if (!File.Exists(messagesFile)) return [];
+            try { return JsonSerializer.Deserialize<ReceivedMessage[]>(File.ReadAllText(messagesFile)) ?? []; }
+            catch { return []; }
+        }
+    }
+    void SaveMessagesLocked(List<ReceivedMessage> list)
+    {
+        var tmp = messagesFile + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(list.Take(30).ToArray()));
+        File.Move(tmp, messagesFile, true);
+    }
+    public string SaveMessageAsText(Guid id)
+    {
+        ReceivedMessage? target;
+        string inboxCopy;
+        lock (gate)
+        {
+            target = ListMessages().FirstOrDefault(m => m.Id == id);
+            inboxCopy = Inbox;
+        }
+        if (target == null) throw new InvalidOperationException("Message not found.");
+        if (!string.IsNullOrEmpty(target.SavedPath) && File.Exists(target.SavedPath))
+            return target.SavedPath;
+
+        var baseName = $"Message-{target.ReceivedUtc.ToLocalTime():yyyyMMdd-HHmmss}.txt";
+        var dest = Path.Combine(inboxCopy, baseName);
+        for (int i = 2; File.Exists(dest) || Directory.Exists(dest); i++)
+            dest = Path.Combine(inboxCopy, $"{Path.GetFileNameWithoutExtension(baseName)} ({i}).txt");
+        File.WriteAllText(dest, target.Text, Encoding.UTF8);
+
+        lock (gate)
+        {
+            var list = ListMessages().Select(m => m.Id == id ? m with { SavedPath = dest } : m).ToList();
+            SaveMessagesLocked(list);
+        }
+        StateChanged?.Invoke();
+        return dest;
+    }
+    public void DeleteMessage(Guid id)
+    {
+        lock (gate)
+        {
+            var list = ListMessages().Where(m => m.Id != id).ToList();
+            SaveMessagesLocked(list);
+        }
+        StateChanged?.Invoke();
     }
     public bool RemovePending(Guid id)
     {
@@ -253,7 +308,7 @@ class Hub
         app.MapPut("/upload/{id:guid}",Upload);
         return app;
     }
-    async Task<IResult> Upload(Guid id,long offset,long size,string name,HttpRequest request)
+    async Task<IResult> Upload(Guid id,long offset,long size,string name,string? kind,HttpRequest request)
     {
         if (name.Length is 0 or >180 || name.IndexOfAny(Path.GetInvalidFileNameChars())>=0 ||
             name.TrimEnd(' ','.')!=name || Regex.IsMatch(name,@"^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)",RegexOptions.IgnoreCase)
@@ -271,6 +326,23 @@ class Hub
                 file.Position=offset;
                 await request.Body.CopyToAsync(file,request.HttpContext.RequestAborted);
                 if(file.Length!=size) return Results.Ok();
+            }
+            if (string.Equals(kind, "text", StringComparison.OrdinalIgnoreCase) && size <= MaxInlineTextBytes)
+            {
+                var text = File.ReadAllText(path + ".part", Encoding.UTF8);
+                ReceivedMessage msg;
+                lock (gate)
+                {
+                    if (!Paired || File.ReadAllText(trust) != owner) return Results.Unauthorized();
+                    msg = new ReceivedMessage(id, text, DateTime.UtcNow);
+                    var list = ListMessages().Prepend(msg).ToList();
+                    SaveMessagesLocked(list);
+                    File.Delete(path + ".part");
+                    File.WriteAllText(path + ".done", "");
+                }
+                MessageReceived?.Invoke(msg);
+                StateChanged?.Invoke();
+                return Results.Ok();
             }
             lock(gate)
             {

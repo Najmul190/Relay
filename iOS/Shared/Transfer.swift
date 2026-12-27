@@ -72,7 +72,19 @@ final class Pin: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
 }
 
 struct Item: Decodable { let id, name, kind: String; let size: Int64 }
+struct ReceivedMessage: Identifiable, Codable, Hashable {
+    let id: String
+    let text: String
+    let receivedAt: Date
+    var savedFileName: String?
+}
+struct CollectResult {
+    let files: [URL]
+    let messages: [ReceivedMessage]
+}
+
 final class Transfer {
+    static let maxInlineTextBytes: Int64 = 8192
     let peer: Peer
     let session: URLSession
     let chunk: Int64 = 4 * 1024 * 1024
@@ -135,7 +147,7 @@ final class Transfer {
         _ = try await call("/health")
     }
 
-    func send(_ file: URL, progress: @escaping (String, Double?) -> Void) async throws {
+    func send(_ file: URL, kind: String = "file", progress: @escaping (String, Double?) -> Void) async throws {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let size = Int64(try handle.seekToEnd())
@@ -163,7 +175,7 @@ final class Transfer {
                 if data.isEmpty && offset < size { throw Failure("The file changed while sending.") }
                 _ = try await call(path,"PUT",query:[
                     URLQueryItem(name:"size",value:String(size)), URLQueryItem(name:"offset",value:String(offset)),
-                    URLQueryItem(name:"name",value:name)],body:data)
+                    URLQueryItem(name:"name",value:name), URLQueryItem(name:"kind",value:kind)],body:data)
                 offset += Int64(data.count)
                 let fraction = Double(offset) / Double(max(size, 1))
                 progress("\(name) · \(Int(fraction * 100))%", fraction)
@@ -172,12 +184,13 @@ final class Transfer {
         defaults.removeObject(forKey: String(key))
     }
 
-    func collect(progress: @escaping (String, Double?) -> Void) async throws -> [URL] {
+    func collect(progress: @escaping (String, Double?) -> Void) async throws -> CollectResult {
         let items = try JSONDecoder().decode([Item].self, from: await call("/queue"))
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
-        var saved: [URL] = []
+        var savedFiles: [URL] = []
+        var receivedMessages: [ReceivedMessage] = []
         for item in items {
             guard UUID(uuidString:item.id) != nil, !item.name.contains("/"), !["",".",".."].contains(item.name),
                   item.size >= 0 else { throw Failure("Invalid file metadata.") }
@@ -200,15 +213,21 @@ final class Transfer {
                     progress("\(item.name) · \(Int(fraction * 100))%", fraction)
                 }
                 try out.synchronize()
-                var dest = docs.appendingPathComponent(item.name)
-                if fm.fileExists(atPath: dest.path) { dest = docs.appendingPathComponent(String(item.id.prefix(8))+"-"+item.name) }
-                try fm.moveItem(at:partial,to:dest)
-                saved.append(dest)
+                if item.kind == "text" && item.size <= Self.maxInlineTextBytes,
+                   let text = try? String(contentsOf: partial, encoding: .utf8) {
+                    try? fm.removeItem(at: partial)
+                    receivedMessages.append(ReceivedMessage(id: item.id, text: text, receivedAt: Date(), savedFileName: nil))
+                } else {
+                    var dest = docs.appendingPathComponent(item.name)
+                    if fm.fileExists(atPath: dest.path) { dest = docs.appendingPathComponent(String(item.id.prefix(8))+"-"+item.name) }
+                    try fm.moveItem(at:partial,to:dest)
+                    savedFiles.append(dest)
+                }
                 UserDefaults.standard.set(true,forKey:receipt)
             }
             _ = try await call(path,"DELETE")
             UserDefaults.standard.removeObject(forKey:receipt)
         }
-        return saved
+        return CollectResult(files: savedFiles, messages: receivedMessages)
     }
 }

@@ -34,6 +34,8 @@ struct Home: View {
     @State private var showingSettings = false
     @State private var confirmingClearAll = false
     @State private var viewingFile: ReceivedFile? = nil
+    @State private var viewingMessage: ReceivedMessage? = nil
+    @State private var messages: [ReceivedMessage] = MessageStore.load()
     @State private var searchQuery = ""
     @State private var draftNote = ""
     enum Picker: String, Identifiable {
@@ -181,8 +183,8 @@ struct Home: View {
             defer { try? FileManager.default.removeItem(at: dir) }
             let file = dir.appendingPathComponent(fileName)
             try trimmed.write(to: file, atomically: true, encoding: .utf8)
-            try await client.send(file, progress: updateProgress)
-            return "Sent \(fileName) to PC."
+            try await client.send(file, kind: "text", progress: updateProgress)
+            return "Sent message to PC."
         }
     }
 
@@ -207,20 +209,39 @@ struct Home: View {
         guard isPaired else { return }
         let shouldAutoSave = autoSavePhotos
         run {
-            let savedURLs = try await Transfer(Peer.load()).collect(progress: updateProgress)
-            let n = savedURLs.count
-            if n == 0 { return silentIfEmpty ? "" : "Up to date. No new files waiting on PC." }
+            let result = try await Transfer(Peer.load()).collect(progress: updateProgress)
+            let fileCount = result.files.count
+            let msgCount = result.messages.count
+            if fileCount == 0 && msgCount == 0 {
+                return silentIfEmpty ? "" : "Up to date. No new items waiting on PC."
+            }
+
+            if !result.messages.isEmpty {
+                await MainActor.run {
+                    messages = result.messages.reversed() + messages
+                    MessageStore.save(messages)
+                    viewingMessage = result.messages.last
+                }
+            }
+
             var photoSuffix = ""
-            if shouldAutoSave {
-                let result = await PhotosSaver.saveToPhotos(savedURLs)
-                if result.saved > 0 {
-                    photoSuffix = " (\(result.saved) added to Photos)"
-                } else if result.denied {
+            if shouldAutoSave && !result.files.isEmpty {
+                let photoResult = await PhotosSaver.saveToPhotos(result.files)
+                if photoResult.saved > 0 {
+                    photoSuffix = " (\(photoResult.saved) added to Photos)"
+                } else if photoResult.denied {
                     photoSuffix = " (Photos access denied)"
                 }
             }
-            if Peer.localOnly { return "Saved \(n) in Relay\(photoSuffix). Tap a file to view it." }
-            return "Saved \(n) file\(n == 1 ? "" : "s")\(photoSuffix)."
+
+            if fileCount == 0 {
+                return msgCount == 1 ? "Received a message from PC." : "Received \(msgCount) messages from PC."
+            }
+            if msgCount > 0 {
+                return "Saved \(fileCount) file\(fileCount == 1 ? "" : "s")\(photoSuffix) and \(msgCount) message\(msgCount == 1 ? "" : "s")."
+            }
+            if Peer.localOnly { return "Saved \(fileCount) in Relay\(photoSuffix). Tap a file to view it." }
+            return "Saved \(fileCount) file\(fileCount == 1 ? "" : "s")\(photoSuffix)."
         }
     }
 
@@ -264,6 +285,9 @@ struct Home: View {
                         pairingCard
                     } else {
                         sendCard
+                        if !messages.isEmpty {
+                            messagesSection
+                        }
                         receivedSection
                     }
                 }
@@ -295,6 +319,16 @@ struct Home: View {
         ) {
             Button("Delete all", role: .destructive) { clearAllReceived() }
             Button("Cancel", role: .cancel) {}
+        }
+        .sheet(item: $viewingMessage) { msg in
+            MessageSheet(message: msg) { updated, fileName in
+                if let idx = messages.firstIndex(where: { $0.id == updated.id }) {
+                    messages[idx].savedFileName = fileName
+                    MessageStore.save(messages)
+                }
+                refresh()
+            }
+            .preferredColorScheme(.dark)
         }
         .sheet(item: $viewingFile) { file in
             Group {
@@ -607,6 +641,150 @@ struct Home: View {
                 .stroke(RelayTheme.hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var messagesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Messages (\(messages.count))")
+                .font(.headline)
+                .foregroundStyle(RelayTheme.primaryText)
+
+            VStack(spacing: 0) {
+                ForEach(Array(messages.enumerated()), id: \.element.id) { index, msg in
+                    messageRow(msg)
+                    if index < messages.count - 1 {
+                        Rectangle()
+                            .fill(RelayTheme.hairline)
+                            .frame(height: 1)
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+            .background(RelayTheme.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(RelayTheme.hairline, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private func messageRow(_ msg: ReceivedMessage) -> some View {
+        let link = MessageStore.extractLink(from: msg.text)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Button {
+                    viewingMessage = msg
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: link != nil ? "link" : "text.bubble")
+                            .font(.system(size: 16))
+                            .foregroundStyle(RelayTheme.accentSignal)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(msg.text)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RelayTheme.primaryText)
+                                .lineLimit(2)
+                            Text(msg.savedFileName != nil
+                                 ? "\(msg.receivedAt.formatted(date: .abbreviated, time: .shortened)) · Saved as .txt"
+                                 : msg.receivedAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(RelayTheme.mutedText)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    messages.removeAll { $0.id == msg.id }
+                    MessageStore.save(messages)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(RelayTheme.mutedText)
+                        .frame(width: 38, height: 40)
+                }
+                .accessibilityLabel("Dismiss message")
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    UIPasteboard.general.string = msg.text
+                    statusText = "Copied message to clipboard."
+                    isError = false
+                } label: {
+                    Text("Copy")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(RelayTheme.primaryText)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .background(RelayTheme.elevated)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(RelayTheme.hairline, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                if let link {
+                    Button {
+                        openURL(link)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption2.weight(.semibold))
+                            Text("Open link")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(RelayTheme.accentSignal)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .background(RelayTheme.elevated)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(RelayTheme.accent, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+
+                if msg.savedFileName == nil {
+                    Button {
+                        do {
+                            let url = try MessageStore.saveAsTextFile(msg)
+                            if let idx = messages.firstIndex(where: { $0.id == msg.id }) {
+                                messages[idx].savedFileName = url.lastPathComponent
+                                MessageStore.save(messages)
+                            }
+                            refresh()
+                            statusText = "Saved as \(url.lastPathComponent)."
+                            isError = false
+                        } catch {
+                            statusText = error.localizedDescription
+                            isError = true
+                        }
+                    } label: {
+                        Text("Save as .txt")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(RelayTheme.primaryText)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(RelayTheme.elevated)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(RelayTheme.hairline, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            .padding(.leading, 36)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var receivedSection: some View {

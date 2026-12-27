@@ -46,6 +46,190 @@ enum PhotosSaver {
     }
 }
 
+enum MessageStore {
+    private static func fileURL() throws -> URL {
+        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        return dir.appendingPathComponent("messages.json")
+    }
+
+    static func load() -> [ReceivedMessage] {
+        guard let url = try? fileURL(),
+              let data = try? Data(contentsOf: url),
+              let list = try? JSONDecoder().decode([ReceivedMessage].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    static func save(_ messages: [ReceivedMessage]) {
+        guard let url = try? fileURL(),
+              let data = try? JSONEncoder().encode(Array(messages.prefix(30))) else { return }
+        try? data.write(to: url, options: [.atomic])
+    }
+
+    static func saveAsTextFile(_ message: ReceivedMessage) throws -> URL {
+        let docs = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let baseName = "Message-\(formatter.string(from: message.receivedAt)).txt"
+        var dest = docs.appendingPathComponent(baseName)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            dest = docs.appendingPathComponent(String(message.id.prefix(8)) + "-" + baseName)
+        }
+        try message.text.write(to: dest, atomically: true, encoding: .utf8)
+        return dest
+    }
+
+    static func extractLink(from text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 2048,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let parsed = URL(string: trimmed),
+              let scheme = parsed.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              parsed.host != nil else { return nil }
+        return parsed
+    }
+}
+
+struct MessageSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    let message: ReceivedMessage
+    let onSavedAsFile: (ReceivedMessage, String) -> Void
+
+    @State private var copied = false
+    @State private var savedName: String? = nil
+    @State private var errorMessage: String? = nil
+
+    var linkURL: URL? { MessageStore.extractLink(from: message.text) }
+
+    var body: some View {
+        ZStack {
+            RelayTheme.canvas.ignoresSafeArea()
+            VStack(spacing: 18) {
+                Spacer(minLength: 12)
+
+                VStack(spacing: 4) {
+                    Text("PC")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(RelayTheme.primaryText)
+                    Text("sent you a message · \(message.receivedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.subheadline)
+                        .foregroundStyle(RelayTheme.secondaryText)
+                }
+
+                ScrollView {
+                    Text(message.text)
+                        .font(.body)
+                        .foregroundStyle(RelayTheme.primaryText)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 280)
+                .padding(16)
+                .background(RelayTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(RelayTheme.hairline, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                if let savedName {
+                    Text("Saved to Files as \(savedName).")
+                        .font(.footnote)
+                        .foregroundStyle(RelayTheme.accentSignal)
+                } else if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(RelayTheme.destructive)
+                }
+
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            UIPasteboard.general.string = message.text
+                            copied = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                Text(copied ? "Copied" : "Copy")
+                            }
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(RelayTheme.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        if let link = linkURL {
+                            Button {
+                                openURL(link)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.up.right")
+                                    Text("Open link")
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RelayTheme.primaryText)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(RelayTheme.elevated)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                    }
+
+                    if savedName == nil {
+                        Button {
+                            do {
+                                let url = try MessageStore.saveAsTextFile(message)
+                                savedName = url.lastPathComponent
+                                onSavedAsFile(message, url.lastPathComponent)
+                            } catch {
+                                errorMessage = error.localizedDescription
+                            }
+                        } label: {
+                            Text("Save as .txt")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RelayTheme.primaryText)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(RelayTheme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(RelayTheme.hairline, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    dismiss()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "xmark")
+                        Text("Close")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(RelayTheme.secondaryText)
+                    .frame(minHeight: 44)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 20)
+        }
+        .onAppear {
+            savedName = message.savedFileName
+        }
+    }
+}
+
 struct TextViewerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL

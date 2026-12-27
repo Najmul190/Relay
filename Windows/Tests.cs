@@ -70,6 +70,15 @@ static class Tests
         }
         Check(!Directory.EnumerateFiles(hub.Queue).Any());
         Check((await client.GetStringAsync("/health"))=="ok");
+        var msgId = Guid.NewGuid();
+        (await client.PutAsync($"/upload/{msgId}?size=12&name=Note.txt&offset=0&kind=text", new StringContent("hello online"))).EnsureSuccessStatusCode();
+        Check(!File.Exists(Path.Combine(hub.Inbox, "Note.txt")));
+        Check(hub.ListMessages().Any(m => m.Id == msgId && m.Text == "hello online"));
+        var savedTxt = hub.SaveMessageAsText(msgId);
+        Check(File.Exists(savedTxt) && File.ReadAllText(savedTxt) == "hello online");
+        File.Delete(savedTxt);
+        hub.DeleteMessage(msgId);
+        Check(!hub.ListMessages().Any(m => m.Id == msgId));
         hub.Enqueue(file);
         Check(hub.Pending()==1);
         Check(hub.ListPending().Length==1);

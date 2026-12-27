@@ -216,7 +216,7 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="8">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
@@ -598,7 +598,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Saved as a readable note on your iPhone."
+                                <TextBlock Text="Shown as a message on your iPhone (long text saves as .txt)."
                                            FontSize="11.5"
                                            Foreground="{StaticResource MutedTextBrush}"
                                            VerticalAlignment="Center" />
@@ -676,6 +676,77 @@
                             </ItemsControl>
                         </Grid>
                     </Border>
+
+                    <!-- Recent Messages -->
+                    <StackPanel x:Name="MessagesSection" Visibility="Collapsed" Margin="0,22,0,0">
+                        <TextBlock x:Name="MessagesHeading"
+                                   Text="Messages from iPhone"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PrimaryTextBrush}"
+                                   Margin="0,0,0,8" />
+                        <Border Background="{StaticResource SurfaceBg}"
+                                BorderBrush="{StaticResource HairlineBrush}"
+                                BorderThickness="1"
+                                CornerRadius="12">
+                            <ItemsControl x:Name="MessagesList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border BorderBrush="{StaticResource HairlineBrush}"
+                                                BorderThickness="0,0,0,1"
+                                                Padding="14,10">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Preview}"
+                                                           Foreground="{StaticResource PrimaryTextBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           FontWeight="Medium" />
+                                                <TextBlock Text="{Binding Meta}"
+                                                           Foreground="{StaticResource MutedTextBrush}"
+                                                           FontSize="12"
+                                                           Margin="0,2,0,8" />
+                                                <WrapPanel>
+                                                    <Button Content="View"
+                                                            Tag="{Binding Id}"
+                                                            Style="{StaticResource QuietRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="ViewMessage_Click" />
+                                                    <Button Content="Copy"
+                                                            Tag="{Binding Id}"
+                                                            Style="{StaticResource QuietRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="CopyMessage_Click" />
+                                                    <Button Content="Open link"
+                                                            Tag="{Binding LinkUrl}"
+                                                            ToolTip="{Binding LinkUrl}"
+                                                            Visibility="{Binding LinkVisibility}"
+                                                            Style="{StaticResource AccentRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="OpenReceivedLink_Click" />
+                                                    <Button Content="Save as .txt"
+                                                            Tag="{Binding Id}"
+                                                            Visibility="{Binding SaveVisibility}"
+                                                            Style="{StaticResource QuietRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="SaveMessageTxt_Click" />
+                                                    <Button Content="Open file location"
+                                                            Tag="{Binding SavedPath}"
+                                                            Visibility="{Binding OpenLocationVisibility}"
+                                                            Style="{StaticResource AccentRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="RevealReceivedFile_Click" />
+                                                    <Button Content="Dismiss"
+                                                            Tag="{Binding Id}"
+                                                            Style="{StaticResource QuietRowButton}"
+                                                            Margin="0,0,0,4"
+                                                            Click="DeleteMessage_Click" />
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Border>
+                    </StackPanel>
 
                     <!-- Received from iPhone -->
                     <Grid Margin="0,22,0,8">

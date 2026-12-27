@@ -180,6 +180,15 @@ static class Program
         };
         tray.ContextMenuStrip = menu;
 
+        hub.MessageReceived += msg => wpfApp.Dispatcher.BeginInvoke(() =>
+        {
+            if (settings.AutoCopyReceivedText)
+            {
+                try { System.Windows.Clipboard.SetText(msg.Text); } catch { }
+            }
+            MessageDialog.ShowMessage(hub, msg);
+        });
+
         hub.Received += name => wpfApp.Dispatcher.BeginInvoke(() =>
         {
             var fullPath = Path.Combine(hub.Inbox, name);
