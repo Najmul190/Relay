@@ -28,6 +28,8 @@ The iOS 17+ client requires an iPhone with A12 or newer for QR scanning. GitHub 
 
 Use **Search filenames** under **Received** to find a file by any part of its name. Each row shows the local file date and size when available.
 
+When sending to a PC, Relay replaces characters that Windows blocks in filenames and adjusts reserved names such as `AUX.txt`. The file on your iPhone keeps its original name.
+
 ### LiveContainer testing
 
 Download the Relay-LiveContainer artifact from Build iPhone packages. Extract it in Files and import the IPA into LiveContainer. The title reads “Relay · Local”. This variant uses a separate identity, keeps pairing data in its own Application Support directory and omits the inbound Share Sheet extension. Enable Local Network for LiveContainer. Use Send files to import a temporary copy or Send photos or videos to select media directly. Leave enough free space for copies of the selected files. If Open stalls in LiveContainer, long-press Relay in the guest list, open Settings and enable Fix File Picker if available. Tap a received file to export it. LiveContainer and SideStore use separate pairings and queues. Give each a distinct label under Paired iPhones before sending.

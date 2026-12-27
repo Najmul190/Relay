@@ -52,6 +52,19 @@ final class RelayTransferTests: XCTestCase {
         try Transfer(Peer(host: "127.0.0.1", pin: "", key: "test"), configuration: Self.configuration())
     }
 
+    func testWindowsUploadNamesPreserveUsableNamesAndExtensions() {
+        XCTAssertEqual(windowsUploadName("Résumé Final 🚀.pdf"), "Résumé Final 🚀.pdf")
+        XCTAssertEqual(windowsUploadName("Does it fit?.txt. "), "Does it fit_.txt")
+        XCTAssertEqual(windowsUploadName("Quick\nNote.txt"), "Quick_Note.txt")
+        XCTAssertEqual(windowsUploadName("aux.txt"), "_aux.txt")
+        XCTAssertEqual(windowsUploadName("LPT² .bak.zip"), "_LPT² .bak.zip")
+        XCTAssertEqual(windowsUploadName("conifer.txt"), "conifer.txt")
+        XCTAssertEqual(windowsUploadName("... "), "File")
+        let long = windowsUploadName(String(repeating: "🚀", count: 130) + ".zip")
+        XCTAssertEqual(long, String(repeating: "🚀", count: 125) + ".zip")
+        XCTAssertLessThanOrEqual(long.utf16.count, 255)
+    }
+
     @MainActor
     func testUploadBatchIdentifiesLastConfirmedFileWhenSendingIsDisabled() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

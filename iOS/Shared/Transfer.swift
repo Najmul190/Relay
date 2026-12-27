@@ -24,6 +24,32 @@ func downloadFailure(_ error: Error) -> Error {
         : error
 }
 
+func windowsUploadName(_ original: String) -> String {
+    let forbidden = CharacterSet(charactersIn: #"<>:"/\|?*"#)
+    var name = original.unicodeScalars.map { scalar in
+        scalar.value < 32 || forbidden.contains(scalar) ? "_" : String(scalar)
+    }.joined()
+    while name.last == " " || name.last == "." { name.removeLast() }
+    if name.isEmpty { return "File" }
+    // Windows reserves these stems even when followed by an extension.
+    if name.range(of: #"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)"#,
+                  options: [.regularExpression, .caseInsensitive]) != nil {
+        name = "_" + name
+    }
+    guard name.utf16.count > 255 else { return name }
+    let component = name as NSString
+    let ext = component.pathExtension
+    let ending = ext.isEmpty || ext.utf16.count >= 254 ? "" : "." + ext
+    let stem = ending.isEmpty ? name : component.deletingPathExtension
+    var remaining = 255 - ending.utf16.count
+    var prefix = String(stem.prefix { character in
+        remaining -= String(character).utf16.count
+        return remaining >= 0
+    })
+    while prefix.last == " " || prefix.last == "." { prefix.removeLast() }
+    return (prefix.isEmpty ? "_" : prefix) + ending
+}
+
 struct BatchSendInterruption: LocalizedError {
     let confirmed: Int
     let total: Int
@@ -413,7 +439,8 @@ final class Transfer {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let size = Int64(try handle.seekToEnd())
-        let name = file.lastPathComponent
+        let original = file.lastPathComponent
+        let name = windowsUploadName(original)
         // Include the entire content so a changed file never resumes an unrelated upload.
         try handle.seek(toOffset: 0)
         var hash = SHA256()
@@ -424,7 +451,8 @@ final class Transfer {
             hash.update(data: bytes)
         }
         let digest = hash.finalize().map { String(format:"%02x",$0) }.joined()
-        let key = "upload." + String(peer.key.prefix(8)) + digest
+        // Two source names can map to the same Windows name. Keep their retries separate.
+        let key = "upload." + String(peer.key.prefix(8)) + digest + (name == original ? "" : "." + original)
         let defaults = UserDefaults.standard
         let id = defaults.string(forKey: String(key)) ?? UUID().uuidString
         defaults.set(id, forKey: String(key))

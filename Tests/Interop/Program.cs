@@ -77,8 +77,10 @@ else if (args is ["verify", var resultWorkspace])
     var inbox = Path.Combine(resultWorkspace, "inbox");
     var upload = Path.Combine(inbox, UploadName);
     var empty = Path.Combine(inbox, EmptyUploadName);
-    if (Directory.GetFiles(inbox).Length != 4 || File.ReadAllText(Path.Combine(inbox, FolderTrigger)) != FolderTrigger)
-        throw new InvalidOperationException("Expected exactly the large, empty, and same-name uploads and the folder request.");
+    if (Directory.GetFiles(inbox).Length != 5 || File.ReadAllText(Path.Combine(inbox, FolderTrigger)) != FolderTrigger)
+        throw new InvalidOperationException("Expected five uploads, including the folder request and adapted filename.");
+    if (File.ReadAllText(Path.Combine(inbox, "Does it fit_.txt")) != "Name adapted for Windows")
+        throw new InvalidOperationException("The adapted filename was not received with the original contents.");
     if (new FileInfo(empty).Length != 0)
         throw new InvalidOperationException("The empty upload was not saved as a zero-byte file.");
     if (!File.ReadAllBytes(Path.Combine(inbox, DuplicateUploadName)).AsSpan()
@@ -110,7 +112,7 @@ else if (args is ["verify", var resultWorkspace])
     string[] trace = File.Exists(tracePath) ? File.ReadAllLines(tracePath) : [];
     if (!trace.SequenceEqual(expectedTrace))
         throw new InvalidOperationException($"Expected all seven recovery events. Observed: {string.Join(", ", trace)}");
-    Console.WriteLine("The server verified four uploads, four download receipts, and all three connection-loss recoveries.");
+    Console.WriteLine("The server verified five uploads, four download receipts, and all three connection-loss recoveries.");
 }
 else
 {

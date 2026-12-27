@@ -85,6 +85,11 @@ final class RelayInteropTests: XCTestCase {
         try await verifyDuplicateNames(using: reopened, root: root, inbox: inbox, staging: staging)
         try verifyDownload(inbox.appendingPathComponent("from-pc.bin"), tail: downloadTail)
         try await verifyFolderDelivery(using: reopened, root: root, inbox: inbox, staging: staging)
+        let renamedUpload = root.appendingPathComponent("Does it fit?.txt")
+        let renamedPayload = Data("Name adapted for Windows".utf8)
+        try renamedPayload.write(to: renamedUpload)
+        try await reopened.send(renamedUpload) { _ in }
+        XCTAssertEqual(try Data(contentsOf: renamedUpload), renamedPayload)
     }
 
     private func verifyEmptyFiles(using client: Transfer, root: URL, inbox: URL, staging: URL) async throws {
