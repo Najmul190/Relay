@@ -13,14 +13,21 @@ struct ReceivedFile: Identifiable {
         return [bytes, date].compactMap { $0 }.joined(separator: " · ")
     }
 
+    private static let keys: Set<URLResourceKey> = [.creationDateKey, .fileSizeKey, .isRegularFileKey]
+
+    static func read(_ url: URL) -> Self {
+        let info = try? url.resourceValues(forKeys: keys)
+        return Self(url: url, createdAt: info?.creationDate, size: info?.isRegularFile == true ? info?.fileSize : nil)
+    }
+
+    func isNewer(than other: Self) -> Bool {
+        (createdAt ?? .distantPast) > (other.createdAt ?? .distantPast)
+    }
+
     static func list(in directory: URL) -> [Self] {
-        let keys: Set<URLResourceKey> = [.creationDateKey, .fileSizeKey, .isRegularFileKey]
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys),
                                                                  options: .skipsHiddenFiles)) ?? []
-        return urls.map { url in
-            let info = try? url.resourceValues(forKeys: keys)
-            return Self(url: url, createdAt: info?.creationDate, size: info?.isRegularFile == true ? info?.fileSize : nil)
-        }.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
+        return urls.map(read).sorted { $0.isNewer(than: $1) }
     }
 
     static func matching(_ files: [Self], query: String) -> [Self] {

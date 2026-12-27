@@ -488,14 +488,16 @@ final class Transfer {
         return hash.finalize().map { String(format: "%02X", $0) }.joined()
     }
 
-    func collect(onReconnect: @MainActor () -> Void = {}, progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
+    func collect(onReconnect: @MainActor () -> Void = {}, onSaved: @MainActor (URL) -> Void = { _ in },
+                 progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
-        return try await collect(into: docs, staging: staging, onReconnect: onReconnect, progress: progress)
+        return try await collect(into: docs, staging: staging, onReconnect: onReconnect, onSaved: onSaved, progress: progress)
     }
 
     func collect(into docs: URL, staging: URL, onReconnect: @MainActor () -> Void = {},
+                 onSaved: @MainActor (URL) -> Void = { _ in },
                  progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let manifest = try await replayAfterInterruption(onReconnect: onReconnect) { try await call("/queue") }
         let items = try JSONDecoder().decode([Item].self, from: manifest)
@@ -564,7 +566,8 @@ final class Transfer {
                     throw Failure("The download of \(item.name) could not be verified. Check for deliveries again to download a fresh copy.")
                 }
                 try Data().write(to: marker, options: .atomic)
-                try moveDownload(partial, named: item.name, into: docs)
+                let file = try moveDownload(partial, named: item.name, into: docs)
+                await onSaved(file)
             }
             // Acknowledgement is idempotent for this delivery. Its receipt
             // stays in place until the PC confirms the delete.
@@ -576,7 +579,7 @@ final class Transfer {
         return collected
     }
 
-    private func moveDownload(_ partial: URL, named name: String, into docs: URL) throws {
+    private func moveDownload(_ partial: URL, named name: String, into docs: URL) throws -> URL {
         let probedLimit = docs.withUnsafeFileSystemRepresentation { path in
             path.map { pathconf($0, _PC_NAME_MAX) } ?? -1
         }
@@ -602,9 +605,10 @@ final class Transfer {
                 }
                 filename = (prefix.isEmpty || prefix == "." || prefix == ".." ? "_" : String(prefix)) + ending
             }
+            let destination = docs.appendingPathComponent(filename)
             do {
-                try fm.moveItem(at: partial, to: docs.appendingPathComponent(filename))
-                return
+                try fm.moveItem(at: partial, to: destination)
+                return destination
             } catch let error as CocoaError where error.code == .fileWriteFileExists {
                 // Files can add a name to Documents while Relay is open.
                 number += 1

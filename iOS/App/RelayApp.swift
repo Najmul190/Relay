@@ -152,12 +152,28 @@ struct Home: View {
         run {
             let client = try await connectedPC()
             defer { try? rememberAddress(client.peer) }
-            let n: Int
-            do { n = try await client.collect(onReconnect: showReconnecting, progress: progress) }
-            catch TransferPermission.receivingDisabled { return "This iPhone can send to the PC. Receiving is disabled on Windows." }
-            catch { throw downloadFailure(error) }
-            if Peer.localOnly && n > 0 { return "Saved \(n) in Relay. Tap a received file to export it." }
-            return n == 0 ? "Up to date" : "Saved \(n) to Files → On My iPhone → Relay"
+            var saved = 0
+            do {
+                _ = try await client.collect(onReconnect: showReconnecting, onSaved: { file in
+                    saved += 1
+                    guard !file.lastPathComponent.hasPrefix(".") else { return }
+                    let entry = ReceivedFile.read(file)
+                    files.removeAll { $0.id == entry.id }
+                    files.insert(entry, at: files.firstIndex { entry.isNewer(than: $0) } ?? files.endIndex)
+                }, progress: progress)
+            } catch TransferPermission.receivingDisabled where saved == 0 {
+                return "This iPhone can send to the PC. Receiving is disabled on Windows."
+            } catch {
+                let status = saved == 1 ? "Saved 1 file." : "Saved \(saved) files."
+                if error is CancellationError {
+                    return (saved > 0 ? "\(status) " : "") + "Stopped. Check for deliveries to continue."
+                }
+                guard saved > 0 else { throw downloadFailure(error) }
+                throw Failure("\(status) \(downloadFailure(error).localizedDescription)")
+            }
+            guard saved > 0 else { return "Up to date" }
+            if Peer.localOnly { return "Saved \(saved) in Relay. Tap a received file to export it." }
+            return "Saved \(saved) to Files → On My iPhone → Relay"
         }
     }
     var body: some View {

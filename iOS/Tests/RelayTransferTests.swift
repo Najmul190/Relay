@@ -636,19 +636,26 @@ final class RelayTransferTests: XCTestCase {
         let id = UUID().uuidString
         let payload = Data("abc".utf8)
         let file = inbox.appendingPathComponent("hello.txt")
+        let reported = OSAllocatedUnfairLock(initialState: [URL]())
         let manifest = try JSONSerialization.data(withJSONObject: [
             ["id": id, "size": 3, "kind": "file", "name": "hello.txt",
              "sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"]
         ])
         Stub.respond { request in
             if request.url?.path == "/queue" { return Reply(status: 200, data: manifest) }
-            if request.httpMethod == "DELETE" { return Reply(status: 503) }
+            if request.httpMethod == "DELETE" {
+                XCTAssertEqual(reported.withLock { $0 }, [file])
+                return Reply(status: 503)
+            }
             XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=0-2")
             return Reply(status: 206, data: payload, headers: ["Content-Range": "bytes 0-2/3"])
         }
         let client = try transfer()
         do {
-            _ = try await client.collect(into: inbox, staging: staging) { _ in }
+            _ = try await client.collect(into: inbox, staging: staging, onSaved: { saved in
+                XCTAssertEqual(try? Data(contentsOf: saved), payload)
+                reported.withLock { $0.append(saved) }
+            }) { _ in }
             XCTFail("Acknowledgement should have failed")
         } catch {
             XCTAssertEqual(try Data(contentsOf: file), payload)
@@ -660,7 +667,9 @@ final class RelayTransferTests: XCTestCase {
             XCTAssertEqual(request.httpMethod, "DELETE")
             return Reply(status: request.httpMethod == "DELETE" ? 200 : 500)
         }
-        let completed = try await client.collect(into: inbox, staging: staging) { _ in }
+        let completed = try await client.collect(into: inbox, staging: staging, onSaved: { _ in
+            XCTFail("Acknowledgement retry must not report a new file")
+        }) { _ in }
         XCTAssertEqual(completed, 1)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path), ["hello.txt"])
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
