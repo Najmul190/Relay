@@ -24,8 +24,11 @@ for mode in ["--measure-idle","--measure-transfer"]:
         resp.read()
         path = "/upload/"+str(uuid.uuid4())
         block = os.urandom(4*1024*1024)
+        digest = hashlib.sha256(b"test.bin\0")
+        for _ in range(8):
+            digest.update(block)
         for index in range(8):
-            conn.request("PUT",f"{path}?name=test.bin&size={8*len(block)}&offset={index*len(block)}",block,
+            conn.request("PUT",f"{path}?name=test.bin&size={8*len(block)}&offset={index*len(block)}&digest={digest.hexdigest()}",block,
                          {"Authorization":"Bearer "+key})
             resp = conn.getresponse()
             assert resp.status == 200

@@ -79,6 +79,20 @@ struct TransferProgress {
     let bytesPerSecond: Double
 }
 
+private enum TransferResponse: LocalizedError {
+    case interrupted(String)
+    case offsetChanged
+    case deliveryRemoved
+
+    var errorDescription: String? {
+        switch self {
+        case .interrupted(let message): return message
+        case .offsetChanged: return "The PC's resume position changed. Choose the file again to continue."
+        case .deliveryRemoved: return "The PC removed this delivery."
+        }
+    }
+}
+
 struct Item: Decodable { let id, name, kind: String; let size: Int64 }
 final class Transfer {
     let peer: Peer
@@ -126,13 +140,15 @@ final class Transfer {
             let app = Peer.localOnly ? "LiveContainer" : "Relay"
             switch error.code {
             case .timedOut, .cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost:
-                throw Failure("Couldn’t reach \(peer.host):48731 (\(error.errorCode)). Check Local Network access for \(app), Wi-Fi, the PC address and Windows Firewall.")
+                throw TransferResponse.interrupted("Couldn’t reach \(peer.host):48731 (\(error.errorCode)). Check Local Network access for \(app), Wi-Fi, the PC address and Windows Firewall.")
             case .cancelled, .serverCertificateUntrusted, .secureConnectionFailed, .userCancelledAuthentication:
                 throw Failure("Couldn’t verify the PC at \(peer.host). Check its address and scan a fresh QR code.")
             default: throw error
             }
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 409 && method == "PUT" { throw TransferResponse.offsetChanged }
+        if status == 404 && path.hasPrefix("/queue/") { throw TransferResponse.deliveryRemoved }
         if status == 403 { throw Failure("The PC rejected this network. Connect to the same home network.") }
         if status == 422 { throw Failure("The file changed or could not be verified. Choose it again to send a fresh copy.") }
         guard (200...299).contains(status) else {
@@ -161,22 +177,38 @@ final class Transfer {
         let id = defaults.string(forKey: String(key)) ?? UUID().uuidString
         defaults.set(id, forKey: String(key))
         let path = "/upload/"+id
-        let state = String(decoding: try await call(path), as: UTF8.self)
-        if state != "done" {
-            guard var offset = Int64(state), offset >= 0, offset <= size else { throw Failure("Invalid resume position.") }
-            try handle.seek(toOffset: UInt64(offset))
-            repeat {
-                try Task.checkCancellation()
-                let started = DispatchTime.now().uptimeNanoseconds
-                let data = try handle.read(upToCount: Int(min(chunk,size-offset))) ?? Data()
-                if data.isEmpty && offset < size { throw Failure("The file changed while sending.") }
+        func resumePosition() async throws -> Int64? {
+            let state = String(decoding: try await call(path), as: UTF8.self)
+            if state == "done" { return nil }
+            guard let offset = Int64(state), offset >= 0, offset <= size else { throw Failure("Invalid resume position.") }
+            return offset
+        }
+        var recovered = false
+        var offset = try await resumePosition()
+        while let position = offset {
+            try Task.checkCancellation()
+            let started = DispatchTime.now().uptimeNanoseconds
+            try handle.seek(toOffset: UInt64(position))
+            let data = try handle.read(upToCount: Int(min(chunk,size-position))) ?? Data()
+            if data.isEmpty && position < size { throw Failure("The file changed while sending.") }
+            do {
                 _ = try await call(path,"PUT",query:[
-                    URLQueryItem(name:"size",value:String(size)), URLQueryItem(name:"offset",value:String(offset)),
+                    URLQueryItem(name:"size",value:String(size)), URLQueryItem(name:"offset",value:String(position)),
                     URLQueryItem(name:"name",value:name), URLQueryItem(name:"digest",value:digest)],body:data)
-                offset += Int64(data.count)
-                await progress(TransferProgress(name: name, completed: offset, total: size,
-                                                bytesPerSecond: rate(data.count, since: started)))
-            } while offset < size
+            } catch let error as TransferResponse where !recovered {
+                if case .deliveryRemoved = error { throw error }
+                // The PC may have written some or all of the chunk before losing
+                // the response. Ask where to resume before sending anything again.
+                recovered = true
+                try await Task.sleep(for: .milliseconds(500))
+                offset = try await resumePosition()
+                continue
+            }
+            let completed = position + Int64(data.count)
+            await progress(TransferProgress(name: name, completed: completed, total: size,
+                                            bytesPerSecond: rate(data.count, since: started)))
+            offset = completed < size ? completed : nil
+            recovered = false
         }
         defaults.removeObject(forKey: String(key))
     }
@@ -191,7 +223,8 @@ final class Transfer {
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
-        for item in items {
+        var collected = 0
+        deliveries: for item in items {
             try Task.checkCancellation()
             guard UUID(uuidString:item.id) != nil, !item.name.contains("/"), !["",".",".."].contains(item.name),
                   item.size >= 0 else { throw Failure("Invalid file metadata.") }
@@ -213,7 +246,15 @@ final class Transfer {
                     try Task.checkCancellation()
                     let started = DispatchTime.now().uptimeNanoseconds
                     let end = offset + min(chunk, item.size - offset) - 1
-                    let data = try await call(path,headers:["Range":"bytes=\(offset)-\(end)"])
+                    let data: Data
+                    do {
+                        data = try await call(path, headers: ["Range":"bytes=\(offset)-\(end)"])
+                    } catch TransferResponse.deliveryRemoved {
+                        try out.close()
+                        try? fm.removeItem(at: marker)
+                        try fm.removeItem(at: partial)
+                        continue deliveries
+                    }
                     guard data.count == end-offset+1 else { throw Failure("Incomplete download.") }
                     try out.write(contentsOf:data)
                     offset += Int64(data.count)
@@ -238,7 +279,8 @@ final class Transfer {
             _ = try await call(path,"DELETE")
             try? fm.removeItem(at: marker)
             UserDefaults.standard.removeObject(forKey:receipt)
+            collected += 1
         }
-        return items.count
+        return collected
     }
 }

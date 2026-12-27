@@ -6,11 +6,13 @@ using System.Text.RegularExpressions;
 using System.Buffers;
 
 record Item(Guid Id, string Name, long Size, string Kind);
+record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc);
 class Hub
 {
     public const int Port = 48731;
     public readonly string Root, Inbox, Queue;
     readonly string trust;
+    readonly string history;
     public event Action<string>? Received;
     public event Action? QueueChanged;
     readonly object gate = new();
@@ -26,6 +28,7 @@ class Hub
         Inbox = Directory.CreateDirectory(inbox).FullName;
         Queue = Directory.CreateDirectory(Path.Combine(root,"queue")).FullName;
         trust = Path.Combine(root,"phone");
+        history = Path.Combine(Root, "history");
         identity=new Lazy<X509Certificate2>(()=>OpenIdentity(Path.Combine(root,"identity.pfx")));
     }
     static X509Certificate2 OpenIdentity(string path)
@@ -78,17 +81,42 @@ class Hub
     {
         string? owner;
         lock (gate) owner = Paired ? File.ReadAllText(trust) : null;
-        if (owner != null) RemoveDelivery(id, owner);
+        if (owner != null) FinishDelivery(id, owner, "Cancelled");
     }
 
-    void RemoveDelivery(Guid id, string owner)
+    public DeliveryRecord[] DeliveryHistory(int limit)
+    {
+        lock (gate)
+        {
+            if (!Directory.Exists(history)) return [];
+            return new DirectoryInfo(history).EnumerateFiles("*.json")
+                .OrderByDescending(file => file.LastWriteTimeUtc).Take(limit)
+                .Select(file => new DeliveryRecord(JsonSerializer.Deserialize<Item>(File.ReadAllText(file.FullName))!,
+                    file.Name.EndsWith(".Sent.json", StringComparison.Ordinal) ? "Sent" : "Cancelled",
+                    file.LastWriteTimeUtc)).ToArray();
+        }
+    }
+
+    public void ClearHistory()
+    {
+        lock (gate)
+        {
+            if (!Directory.Exists(history)) return;
+            foreach (var metadata in Directory.EnumerateFiles(history, "*.json")) File.Delete(metadata);
+        }
+        QueueChanged?.Invoke();
+    }
+
+    void FinishDelivery(Guid id, string owner, string status)
     {
         var path = Path.Combine(Queue, id.ToString());
         lock (gate)
         {
             var meta = path + "." + owner + ".json";
             if (!File.Exists(meta)) return;
-            File.Delete(meta);
+            Directory.CreateDirectory(history);
+            File.SetLastWriteTimeUtc(meta, DateTime.UtcNow);
+            File.Move(meta, Path.Combine(history, $"{id}.{owner}.{status}.json"), overwrite: true);
             File.Delete(path);
         }
         QueueChanged?.Invoke();
@@ -216,7 +244,7 @@ class Hub
             }
         });
         app.MapDelete("/queue/{id:guid}",(Guid id,HttpContext c) => {
-            RemoveDelivery(id,(string)c.Items["owner"]!);
+            FinishDelivery(id,(string)c.Items["owner"]!,"Sent");
             return Results.Ok();
         });
         app.MapGet("/upload/{id:guid}",(Guid id,HttpContext c) => {

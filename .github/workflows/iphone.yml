@@ -65,9 +65,12 @@ jobs:
           device="$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | .value[] | select(.name | startswith("iPhone"))][0].udid // empty')"
           test -n "$device"
           xcodebuild -project Relay.xcodeproj -scheme Relay -destination "id=$device" -parallel-testing-enabled NO -resultBundlePath RelayUI.xcresult CODE_SIGNING_ALLOWED=NO test
+          xcrun xcresulttool export attachments --path RelayUI.xcresult --output-path RelayUI-screenshots
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Relay-iPhone-UI-results
-          path: iOS/RelayUI.xcresult
+          path: |
+            iOS/RelayUI.xcresult
+            iOS/RelayUI-screenshots
           if-no-files-found: warn

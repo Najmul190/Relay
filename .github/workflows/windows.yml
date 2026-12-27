@@ -23,7 +23,12 @@ jobs:
       - name: Test transfers
         run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test
       - name: Smoke-test the transfer window
-        run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test-ui
+        run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test-ui Relay-Windows.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Relay-Windows-UI
+          path: Relay-Windows.png
+          if-no-files-found: error
       - name: Benchmark the tray receiver
         shell: pwsh
         run: |

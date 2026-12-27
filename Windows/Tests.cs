@@ -4,7 +4,7 @@ using System.Net.Http.Headers;
 
 static class Tests
 {
-    public static void Window()
+    public static void Window(string? screenshot)
     {
         var root = Directory.CreateTempSubdirectory("RelayWindowTest");
         try
@@ -20,10 +20,21 @@ static class Tests
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Waiting" ||
                 list.Items[1].SubItems[1].Text != "Received")
                 throw new InvalidOperationException("Expected the transfer window to display a pending and a received file.");
+            if (screenshot != null)
+            {
+                using var frame = new Bitmap(window.Width, window.Height);
+                window.DrawToBitmap(frame, window.Bounds with { X = 0, Y = 0 });
+                frame.Save(screenshot, System.Drawing.Imaging.ImageFormat.Png);
+            }
             hub.CancelDelivery(hub.PendingItems().Single().Id);
             window.RefreshTransfers();
-            if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Received")
+            if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Received" ||
+                list.Items[1].SubItems[1].Text != "Cancelled")
                 throw new InvalidOperationException("Cancelling a delivery should leave the received file visible.");
+            hub.ClearHistory();
+            window.RefreshTransfers();
+            if (list.Items.Count != 1 || !File.Exists(received))
+                throw new InvalidOperationException("Clearing history should preserve received files.");
             window.Close();
         }
         finally { root.Delete(true); }
@@ -109,6 +120,11 @@ static class Tests
         hub.CancelDelivery(cancelled.Id);
         Check(hub.PendingItems().Length==0 && File.Exists(file));
         Check((await client.GetAsync("/queue/"+cancelled.Id)).StatusCode==HttpStatusCode.NotFound);
+        var history=hub.DeliveryHistory(10);
+        Check(history.Length==2 && history.Single(entry=>entry.Item.Id==zip.Id).Status=="Sent" &&
+            history.Single(entry=>entry.Item.Id==cancelled.Id).Status=="Cancelled");
+        hub.ClearHistory();
+        Check(hub.DeliveryHistory(10).Length==0 && File.Exists(file));
         receiver.Dispose();
         root.Delete(true);
     }

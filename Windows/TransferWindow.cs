@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 sealed class TransferWindow : Form
 {
@@ -15,7 +17,12 @@ sealed class TransferWindow : Form
     readonly Button pair = new() { Text = "Pair iPhone…", AutoSize = true };
     readonly Button open = new() { Text = "Open received files", AutoSize = true };
     readonly Button cancel = new() { Text = "Cancel delivery", AutoSize = true };
+    readonly Button clear = new() { Text = "Clear sent history", AutoSize = true };
+    readonly Label title = new() { Text = "Relay", AutoSize = true };
     bool copying;
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
     public TransferWindow(Hub hub, Action pairPhone)
     {
@@ -40,11 +47,12 @@ sealed class TransferWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var title = new Label { Text = "Relay", Font = new Font(SystemFonts.MessageBoxFont!.FontFamily, 25, FontStyle.Bold), AutoSize = true };
+        title.Font = new Font(SystemFonts.MessageBoxFont!.FontFamily, 25, FontStyle.Bold);
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8) };
         actions.Controls.AddRange([send, folder, pair, open]);
         var footer = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 0) };
         footer.Controls.Add(cancel);
+        footer.Controls.Add(clear);
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(connection, 0, 1);
         layout.Controls.Add(actions, 0, 2);
@@ -74,9 +82,16 @@ sealed class TransferWindow : Form
         cancel.Click += (_, _) =>
         {
             if (Selection is not Item item) return;
-            if (MessageBox.Show(this, $"Remove {item.Name} from the delivery queue? The original file stays in place.",
+            if (MessageBox.Show(this, $"Remove {item.Name} from the delivery queue? A transfer already underway may still finish. The original stays in place.",
                 "Cancel delivery", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             try { hub.CancelDelivery(item.Id); RefreshTransfers(); }
+            catch (Exception error) { feedback.Text = error.Message; }
+        };
+        clear.Click += (_, _) =>
+        {
+            if (MessageBox.Show(this, "Clear sent and cancelled entries? Received files and pending deliveries stay in place.",
+                "Clear history", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            try { hub.ClearHistory(); RefreshTransfers(); }
             catch (Exception error) { feedback.Text = error.Message; }
         };
         foreach (var control in new Control[] { this, transfers })
@@ -88,8 +103,56 @@ sealed class TransferWindow : Form
                     await QueueFiles(paths);
             };
         }
-        Activated += (_, _) => RefreshTransfers();
+        transfers.Resize += (_, _) => ResizeColumns();
+        transfers.DrawColumnHeader += (_, e) =>
+        {
+            using var background = new SolidBrush(BackColor);
+            e.Graphics.FillRectangle(background, e.Bounds);
+            var bounds = e.Bounds;
+            bounds.Inflate(-6, 0);
+            TextRenderer.DrawText(e.Graphics, e.Header?.Text, Font, bounds, ForeColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        };
+        transfers.DrawItem += (_, e) => e.DrawDefault = true;
+        transfers.DrawSubItem += (_, e) => e.DrawDefault = true;
+        Activated += (_, _) => { ApplyTheme(); RefreshTransfers(); };
+        Shown += (_, _) => { ApplyTheme(); ResizeColumns(); };
         FormClosed += (_, _) => title.Font.Dispose();
+    }
+
+    void ResizeColumns()
+    {
+        var width = Math.Max(400, transfers.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
+        transfers.Columns[0].Width = width * 43 / 100;
+        transfers.Columns[1].Width = width * 18 / 100;
+        transfers.Columns[2].Width = width * 14 / 100;
+        transfers.Columns[3].Width = width - transfers.Columns[0].Width - transfers.Columns[1].Width
+            - transfers.Columns[2].Width;
+    }
+
+    void ApplyTheme()
+    {
+        bool highContrast = SystemInformation.HighContrast;
+        bool dark = !highContrast && Registry.GetValue(
+            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme", 1) is 0;
+        var accent = dark ? Color.FromArgb(48, 198, 174) : Color.FromArgb(0, 102, 91);
+        BackColor = highContrast ? SystemColors.Control : dark ? Color.FromArgb(26, 30, 33) : Color.FromArgb(244, 247, 247);
+        ForeColor = highContrast ? SystemColors.ControlText : dark ? Color.FromArgb(234, 241, 240) : Color.FromArgb(23, 43, 43);
+        title.ForeColor = highContrast ? SystemColors.ControlText : accent;
+        transfers.BackColor = highContrast ? SystemColors.Window : dark ? Color.FromArgb(35, 40, 44) : Color.White;
+        transfers.ForeColor = highContrast ? SystemColors.WindowText : ForeColor;
+        transfers.OwnerDraw = !highContrast;
+        foreach (var button in new[] { send, folder, pair, open, cancel, clear })
+        {
+            button.FlatStyle = highContrast ? FlatStyle.System : FlatStyle.Flat;
+            if (highContrast) { button.UseVisualStyleBackColor = true; continue; }
+            button.FlatAppearance.BorderColor = accent;
+            button.BackColor = button == send || button == pair ? accent : BackColor;
+            button.ForeColor = button == send || button == pair ? (dark ? BackColor : Color.White) : ForeColor;
+        }
+        int darkTitle = dark ? 1 : 0;
+        DwmSetWindowAttribute(Handle, 20, ref darkTitle, sizeof(int));
     }
 
     object? Selection => transfers.SelectedItems.Count == 0 ? null : transfers.SelectedItems[0].Tag;
@@ -123,6 +186,10 @@ sealed class TransferWindow : Form
             foreach (var file in new DirectoryInfo(hub.Inbox).EnumerateFiles()
                 .OrderByDescending(file => file.CreationTimeUtc).Take(100))
                 AddRow(file.Name, "Received", file.Length, file.CreationTime.ToString("g"), file.FullName);
+            var history = hub.DeliveryHistory(100);
+            foreach (var delivery in history)
+                AddRow(delivery.Item.Name, delivery.Status, delivery.Item.Size, delivery.FinishedUtc.ToLocalTime().ToString("g"), delivery);
+            clear.Enabled = history.Length > 0;
             foreach (ListViewItem row in transfers.Items)
                 if (Equals(row.Tag, selected)) { row.Selected = true; break; }
         }
