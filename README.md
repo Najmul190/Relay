@@ -26,7 +26,7 @@ The iOS 17+ client requires an iPhone with A12 or newer for QR scanning. GitHub 
 4. In Photos, Safari or Files, share an item to Relay. Keep the Share Sheet open until delivery finishes. Received files appear under Downloads/Relay on Windows.
 5. For text and links, share them as text files and use Copy latest received text on Windows. In the other direction, use Send clipboard text on Windows. Touch and hold the received file on iPhone for **Copy text** or **Preview file**. If a text file contains a single web address, tap its row to check the destination and choose **Open link**. Neither device monitors the clipboard.
 
-Use **Search filenames** under **Received** to find a file by any part of its name.
+Use **Search filenames** under **Received** to find a file by any part of its name. Each row shows the local file date and size when available.
 
 ### LiveContainer testing
 

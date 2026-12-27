@@ -31,20 +31,11 @@ struct Home: View {
     private var busy: Bool { task != nil }
     private let accent = Color.teal
     @State private var message = ""
-    @State private var files: [URL] = []
+    @State private var files: [ReceivedFile] = []
     @State private var receivedSearch = ""
     var docs: URL { FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0] }
     func refresh() {
-        let entries = (try? FileManager.default.contentsOfDirectory(at: docs,
-            includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles)) ?? []
-        files = entries.map { file in
-            (file: file, created: (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast)
-        }.sorted { $0.created > $1.created }.map { $0.file }
-    }
-
-    static func matchingReceivedFiles(_ files: [URL], query: String) -> [URL] {
-        let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? files : files.filter { $0.lastPathComponent.localizedStandardContains(name) }
+        files = ReceivedFile.list(in: docs)
     }
     func run(cancellable: Bool = true, _ action: @escaping () async throws -> String) {
         guard !busy else { return }
@@ -200,12 +191,12 @@ struct Home: View {
                             .foregroundStyle(.secondary)
                     } else {
                         receivedSearchRow
-                        let matches = Self.matchingReceivedFiles(files, query: receivedSearch)
+                        let matches = ReceivedFile.matching(files, query: receivedSearch)
                         if matches.isEmpty {
                             Text("No received files match your search.")
                                 .foregroundStyle(.secondary)
                         }
-                        ForEach(matches, id: \.self) { file in receivedFileRow(file) }
+                        ForEach(matches, content: receivedFileRow)
                     }
                 }
             }
@@ -280,14 +271,28 @@ struct Home: View {
         }
     }
 
-    private func receivedFileRow(_ file: URL) -> some View {
-        Button {
+    private func receivedFileRow(_ entry: ReceivedFile) -> some View {
+        let file = entry.url
+        let details = entry.details
+        return Button {
             if let link = ReceivedWebLink(file: file) { receivedLink = link }
             else { preview = file }
         } label: {
-            Label(file.lastPathComponent, systemImage: "doc")
-                .foregroundStyle(.primary)
-                .lineLimit(2)
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: entry.name)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    if !details.isEmpty {
+                        Text(verbatim: details)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } icon: {
+                Image(systemName: "doc")
+                    .accessibilityHidden(true)
+            }
         }
         .contextMenu {
             ShareLink(item: file)
