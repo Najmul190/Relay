@@ -145,10 +145,14 @@ static class Tests
             if (!send.Enabled || list.Items[0].SubItems[1].Text != "Waiting")
                 throw new InvalidOperationException("Restoring both directions should reopen the existing queue.");
             hub.CancelDelivery(hub.PendingDeliveries().Single());
+            var historyFolder = Path.Combine(hub.Root, "history");
+            var validHistory = Directory.GetFiles(historyFolder, "*.Cancelled.json").Single();
+            var damagedHistory = Path.Combine(historyFolder, $"{Guid.NewGuid()}.{original.Id}.Sent.json");
+            File.WriteAllText(damagedHistory, "{");
             window.RefreshTransfers();
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Received" ||
                 list.Items[1].SubItems[1].Text != "Cancelled")
-                throw new InvalidOperationException("Cancelling a delivery should leave the received file visible.");
+                throw new InvalidOperationException("A damaged history record should leave received files and healthy history visible.");
             Show("History");
             if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Cancelled")
                 throw new InvalidOperationException("The History filter should show cancelled deliveries and exclude inbox files.");
@@ -160,6 +164,17 @@ static class Tests
             search.Clear();
             if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Cancelled")
                 throw new InvalidOperationException("Clearing the search should restore the selected view.");
+            if (File.ReadAllText(damagedHistory) != "{")
+                throw new InvalidOperationException("Reading history must preserve damaged records until the user clears them.");
+            using (File.Open(validHistory, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                window.RefreshTransfers();
+                var clear = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                    .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Clear history");
+                if (list.Items.Count != 0 || !clear.Enabled || !view.Controls.OfType<Label>()
+                    .Any(label => label.Visible && label.Text == "No readable transfer history"))
+                    throw new InvalidOperationException("Unreadable history should explain the empty view and keep Clear history available.");
+            }
             hub.ClearHistory();
             window.RefreshTransfers();
             if (list.Items.Count != 0 || !view.Controls.OfType<Label>()

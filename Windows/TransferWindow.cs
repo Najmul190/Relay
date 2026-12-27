@@ -474,8 +474,8 @@ sealed class TransferWindow : Form
             }
             bool showHistory = view is TransferFilter.All or TransferFilter.History;
             Func<string, bool>? historyFilter = showHistory && query.Length > 0 ? MatchesName : null;
-            var failures = hub.SendFailures(showHistory ? 100 : 1, historyFilter);
-            var history = hub.DeliveryHistory(showHistory ? 100 : 1, historyFilter);
+            FailedSend[] failures = showHistory ? hub.SendFailures(100, historyFilter) : [];
+            DeliveryRecord[] history = showHistory ? hub.DeliveryHistory(100, historyFilter) : [];
             if (showHistory)
                 foreach (var failure in failures)
                 {
@@ -492,8 +492,9 @@ sealed class TransferWindow : Form
                 foreach (var delivery in history)
                     AddRow(delivery.Item.Name, delivery.Status, delivery.PhoneName, delivery.Item.Size,
                         delivery.FinishedUtc.ToLocalTime().ToString("g"), delivery);
-            hasHistory = history.Length > 0 || failures.Length > 0 ||
-                (historyFilter != null && (hub.SendFailures(1).Length > 0 || hub.DeliveryHistory(1).Length > 0));
+            bool hasDeliveryHistory = history.Length > 0 || hub.HasDeliveryHistory();
+            hasHistory = hasDeliveryHistory || failures.Length > 0 ||
+                ((!showHistory || historyFilter != null) && hub.SendFailures(1).Length > 0);
             bool isEmpty = transfers.Items.Count == 0;
             if (isEmpty)
             {
@@ -501,7 +502,7 @@ sealed class TransferWindow : Form
                 {
                     TransferFilter.Pending => "No pending deliveries",
                     TransferFilter.Received => "No received files",
-                    TransferFilter.History => "No transfer history",
+                    TransferFilter.History => hasDeliveryHistory ? "No readable transfer history" : "No transfer history",
                     _ => "No transfers yet"
                 };
             }

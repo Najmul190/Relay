@@ -285,15 +285,34 @@ class Hub
     {
         lock (gate)
         {
-            if (!Directory.Exists(history)) return [];
+            if (limit <= 0 || !Directory.Exists(history)) return [];
             var names = phones.List().ToDictionary(phone => phone.Id, phone => phone.Name);
-            return new DirectoryInfo(history).EnumerateFiles("*.json")
-                .OrderByDescending(file => file.LastWriteTimeUtc)
-                .Select(file => new DeliveryRecord(JsonSerializer.Deserialize<Item>(File.ReadAllText(file.FullName))!,
-                    file.Name.EndsWith(".Sent.json", StringComparison.Ordinal) ? "Sent" : "Cancelled",
-                    file.LastWriteTimeUtc, names.GetValueOrDefault(file.Name.Split('.')[1], "Former iPhone")))
-                .Where(record => matchesName == null || matchesName(record.Item.Name)).Take(limit).ToArray();
+            var deliveries = new List<DeliveryRecord>();
+            foreach (var file in new DirectoryInfo(history).EnumerateFiles("*.json").OrderByDescending(file => file.LastWriteTimeUtc))
+            {
+                try
+                {
+                    if (FinishedRecordId(file) is not Guid id ||
+                        ReadFinishedRecord(file, id) is not { Name.Length: > 0 } item ||
+                        (matchesName != null && !matchesName(item.Name))) continue;
+                    var parts = file.Name.Split('.');
+                    deliveries.Add(new DeliveryRecord(item, parts[2], file.LastWriteTimeUtc,
+                        names.GetValueOrDefault(parts[1], "Former iPhone")));
+                    if (deliveries.Count == limit) break;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // Preserve records that cannot be read and keep showing the rest of the history.
+                }
+            }
+            return deliveries.ToArray();
         }
+    }
+
+    public bool HasDeliveryHistory()
+    {
+        lock (gate)
+            return Directory.Exists(history) && Directory.EnumerateFiles(history, "*.json").Any();
     }
 
     public int ClearHistory()
