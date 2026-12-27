@@ -68,6 +68,8 @@ static class Tests
             if (revealed.Count != 1 || reveal.Visible || copy.Visible || list.Items.Count != 2 ||
                 !window.Controls[0].Controls.OfType<Label>().Any(label => label.Text == "That file has moved or been deleted."))
                 throw new InvalidOperationException("A missing file should be removed from the list without opening Explorer.");
+            TestReceivedLink(window, list, hub.Inbox);
+            window.RefreshTransfers();
 
             var original = hub.Phones().Single();
             list.Items[0].Selected = true;
@@ -158,6 +160,53 @@ static class Tests
             window.Close();
         }
         finally { root.Delete(true); }
+    }
+
+    static void TestReceivedLink(TransferWindow window, ListView list, string inbox)
+    {
+        var file = Path.Combine(inbox, "Received link.txt");
+        try
+        {
+            foreach (string note in new[] { "file:///C:/test.txt", "https://known.test@other.test", "https://one.test\nhttps://two.test" })
+            {
+                File.WriteAllText(file, note);
+                if (ReceivedText.ReadWebLink(file) != null)
+                    throw new InvalidOperationException("Only an unambiguous HTTP or HTTPS address should be opened.");
+            }
+            File.WriteAllText(file, " https://example.test:8443/a%20b?x=1#section\r\n");
+            window.RefreshTransfers();
+            list.Items.Cast<ListViewItem>().Single(row => Equals(row.Tag, file)).Selected = true;
+            var menu = list.ContextMenuStrip!;
+            using var check = new System.Windows.Forms.Timer { Interval = 100 };
+            bool inspected = false;
+            Exception? failure = null;
+            check.Tick += (_, _) =>
+            {
+                var prompt = Application.OpenForms.Cast<Form>().SingleOrDefault(form => form.Text == "Received link · Relay");
+                if (prompt == null) return;
+                check.Stop();
+                try
+                {
+                    var layout = prompt.Controls.OfType<TableLayoutPanel>().Single();
+                    if (layout.Controls.OfType<Label>().Single().Text != "example.test" ||
+                        layout.Controls.OfType<TextBox>().Single().Text != "https://example.test:8443/a%20b?x=1#section" ||
+                        !ReferenceEquals(prompt.ActiveControl, prompt.CancelButton))
+                        throw new InvalidOperationException("The link prompt should show its destination and default to cancel.");
+                    inspected = true;
+                }
+                catch (Exception error) { failure = error; }
+                finally { prompt.DialogResult = DialogResult.Cancel; }
+            };
+            menu.Show(window, new Point(20, 20));
+            var action = menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Open web link…");
+            if (!action.Available) throw new InvalidOperationException("The received link should have a browser action.");
+            check.Start();
+            action.PerformClick();
+            menu.Close();
+            if (failure != null) throw failure;
+            if (!inspected) throw new InvalidOperationException("Expected a prompt before opening a web link.");
+        }
+        finally { File.Delete(file); }
     }
 
     static void TestPhoneDialogs(Hub hub, Form owner, string originalId, string? screenshot)

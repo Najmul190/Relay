@@ -94,6 +94,7 @@ sealed class TransferWindow : Form
         open.Click += (_, _) => OpenInbox();
         reveal.Click += (_, _) => OpenSelection(revealFile);
         copyText.Click += (_, _) => CopySelectedText(writeClipboard);
+        ConfigureReceivedMenu(revealFile, writeClipboard);
         transfers.SelectedIndexChanged += (_, _) =>
         {
             if (refreshing) return;
@@ -189,6 +190,40 @@ sealed class TransferWindow : Form
             incoming.Text = "Transfer paused. Select the same file on your iPhone to resume.";
         };
         FormClosed += (_, _) => { staleProgress.Dispose(); title.Font.Dispose(); };
+    }
+
+    void ConfigureReceivedMenu(Action<string> revealFile, Action<string> writeClipboard)
+    {
+        var menu = new ContextMenuStrip();
+        transfers.ContextMenuStrip = menu;
+        menu.Items.Add("Show in Explorer", null, (_, _) => OpenSelection(revealFile));
+        var copy = menu.Items.Add("Copy text", null, (_, _) => CopySelectedText(writeClipboard));
+        Uri? address = null;
+        var web = menu.Items.Add("Open web link…", null, (_, _) =>
+        {
+            if (address is not Uri selected || !ReceivedLinkWindow.Confirm(this, selected)) return;
+            try { Process.Start(new ProcessStartInfo(selected.AbsoluteUri) { UseShellExecute = true }); }
+            catch (Exception error) { feedback.Text = $"Couldn’t open the link. {error.Message}"; }
+        });
+        transfers.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right) return;
+            if (transfers.GetItemAt(e.X, e.Y) is { } row)
+            {
+                row.Focused = true;
+                row.Selected = true;
+            }
+            else transfers.SelectedItems.Clear();
+        };
+        menu.Opening += (_, e) =>
+        {
+            e.Cancel = Selection is not string;
+            var path = Selection as string;
+            copy.Available = path != null && ReceivedText.IsTextFile(path);
+            address = path == null ? null : ReceivedText.ReadWebLink(path);
+            web.Available = address != null;
+        };
+        Disposed += (_, _) => menu.Dispose();
     }
 
     void ResizeColumns()
