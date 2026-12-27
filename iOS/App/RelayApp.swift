@@ -12,6 +12,7 @@ struct Home: View {
     @Environment(\.scenePhase) var phase
     @Environment(\.openURL) private var openURL
     @State private var host = (try? Peer.load().host) ?? ""
+    @State private var lastPCContact: Date?
     @State private var addressDraft = ""
     @State private var scanning = false
     enum Picker: String, Identifiable {
@@ -82,6 +83,7 @@ struct Home: View {
     @MainActor private func connectedPC() async throws -> Transfer {
         let saved = try Peer.load()
         let client = try await Transfer.connect(saved, preferredAddress: saved.rememberedAddress())
+        lastPCContact = Date()
         try rememberAddress(client.peer)
         return client
     }
@@ -98,6 +100,12 @@ struct Home: View {
     @MainActor private func showReconnecting() {
         latestProgress = nil
         message = "Reconnecting to your PC…"
+    }
+
+    @MainActor private func sendToPC(_ file: URL, using client: Transfer) async throws {
+        try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
+                              progress: progress)
+        lastPCContact = Date()
     }
 
     func sendClipboard() {
@@ -117,8 +125,7 @@ struct Home: View {
                 try text.write(to: file, atomically: true, encoding: .utf8)
                 let client = try await connectedPC()
                 defer { try? rememberAddress(client.peer) }
-                try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
-                                      progress: progress)
+                try await sendToPC(file, using: client)
             }
             return "Clipboard text sent to PC"
         }
@@ -135,8 +142,7 @@ struct Home: View {
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw Failure("Select a file. For folders, use Compress in Files first.")
                 }
-                try await client.send(url, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
-                                      progress: progress)
+                try await sendToPC(url, using: client)
             }
             return "Sent \(urls.count) to PC"
         }
@@ -152,8 +158,7 @@ struct Home: View {
                 message = "Importing \(position) of \(providers.count) from Photos…"
                 try await withUploadStaging { folder in
                     let file = try await stageMedia(provider, in: folder)
-                    try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
-                                          progress: progress)
+                    try await sendToPC(file, using: client)
                 }
             }
             return "Sent \(providers.count) to PC"
@@ -207,6 +212,7 @@ struct Home: View {
                 case .verificationFailed(let name): unverified.append(name)
                 }
             }, progress: progress)
+            lastPCContact = Date()
         } catch TransferPermission.receivingDisabled where saved == 0 {
             return "This iPhone can send to the PC. Receiving is disabled on Windows."
         } catch {
@@ -411,6 +417,11 @@ struct Home: View {
                     .buttonStyle(.bordered)
                 }
             } else {
+                if let lastPCContact {
+                    Text("Last reached \(lastPCContact.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 Button("Check for deliveries", systemImage: "arrow.down.circle", action: collect)
                     .buttonStyle(.bordered)
             }
@@ -518,6 +529,7 @@ struct Home: View {
                             _ = try Transfer(peer)
                             try peer.save()
                             host = peer.host
+                            lastPCContact = nil
                             settings = false
                             collect()
                         } catch {
@@ -554,6 +566,7 @@ struct Home: View {
                 try? FileManager.default.removeItem(at: pending)
             }
             host = ""
+            lastPCContact = nil
             foregroundPickup.clearDeferredCheck()
             addressDraft = ""
             failed = false
@@ -569,6 +582,7 @@ struct Home: View {
         run(cancellable: false, collecting: true) {
             let client = try await pair()
             host = client.peer.host
+            lastPCContact = Date()
             addressDraft = host
             canCancel = true
             message = "Paired. Checking for deliveries…"
