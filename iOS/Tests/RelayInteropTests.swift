@@ -5,7 +5,7 @@ import XCTest
 
 final class RelayInteropTests: XCTestCase {
     @MainActor
-    func testActualHTTPSPairingAndBidirectionalTransfers() async throws {
+    func testActualHTTPSPairingAndInterruptedTransfers() async throws {
         guard let url = Bundle(for: Self.self).url(forResource: "RelayInteropFixture", withExtension: "json") else {
             throw XCTSkip("Start the isolated Relay HTTPS fixture to run this integration test.")
         }
@@ -38,7 +38,9 @@ final class RelayInteropTests: XCTestCase {
         try Data(repeating: 0x53, count: chunk + 17).write(to: upload)
         var uploadProgress: [Int64] = []
         try await client.send(upload) { uploadProgress.append($0.completed) }
-        XCTAssertEqual(uploadProgress, [Int64(chunk), Int64(chunk + 17)])
+        // The first PUT was committed by the server, but the response never came back.
+        // The fixture independently checks the offset query and the next PUT.
+        XCTAssertEqual(uploadProgress.last, Int64(chunk + 17))
 
         var downloadProgress: [Int64] = []
         let count = try await client.collect(into: inbox, staging: staging) { downloadProgress.append($0.completed) }

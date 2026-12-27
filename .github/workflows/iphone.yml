@@ -97,7 +97,7 @@ jobs:
           echo "$summary" | jq -e '.passedTests >= 12 and .failedTests == 0 and .skippedTests == 0' >/dev/null
           echo "::notice::$(echo "$summary" | jq -r '"iPhone tests: \(.passedTests) passed, \(.failedTests) failed, \(.skippedTests) skipped"')"
           dotnet "$work/bin/RelayInterop.dll" verify "$work/state"
-          echo "::notice::Real HTTPS upload, download, certificate pin and acknowledgement checks passed"
+          echo "::notice::Real HTTPS upload, range download and acknowledgement recovered after dropped connections"
           xcrun xcresulttool export attachments --path RelayUI.xcresult --output-path RelayUI-screenshots
       - uses: actions/upload-artifact@v6
         if: always()
