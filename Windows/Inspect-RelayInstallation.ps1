@@ -15,7 +15,8 @@ $processes = @(Get-Process -Name Relay -ErrorAction SilentlyContinue)
     ExplorerFiles = Get-ItemPropertyValue -LiteralPath "$explorer\*\shell\Send to iPhone via Relay\command" -Name '(default)' -ErrorAction SilentlyContinue
     ExplorerFolders = Get-ItemPropertyValue -LiteralPath "$explorer\Directory\shell\Send to iPhone via Relay\command" -Name '(default)' -ErrorAction SilentlyContinue
     ProfileDirectory = $root
-    PairingFilePresent = Test-Path -LiteralPath (Join-Path $root phone) -PathType Leaf
+    AdditionalPairedPhones = @(Get-ChildItem -LiteralPath (Join-Path $root phones) -File -Filter '*.txt' -ErrorAction SilentlyContinue).Count
+    LegacyPairingPresent = Test-Path -LiteralPath (Join-Path $root phone) -PathType Leaf
     IdentityFilePresent = Test-Path -LiteralPath (Join-Path $root identity.pfx) -PathType Leaf
 } | Format-List
 

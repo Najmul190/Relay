@@ -16,8 +16,7 @@ From the repository root, run this as the Windows user who normally runs Relay.
 Record the executable in use, the sign-in and Explorer commands, and the matching rule's
 program path, enabled state, profile, port and remote scope. The rule can point to the
 physical executable on another drive when the launch path goes through a junction.
-For an already paired installation, stop here if either the identity or pairing file
-is missing and investigate under which account Relay has been running.
+For an already paired installation, stop here if the identity file is missing or the script reports neither a legacy pairing nor additional paired phones and investigate under which account Relay has been running.
 The script reports presence only because those files are sensitive.
 
 ## Stage and switch
@@ -33,7 +32,7 @@ The script reports presence only because those files are sensitive.
 3. Wait for active transfers to finish. Quit Relay from its tray menu and check
    that the old process has exited. Keep its executable directory intact.
 4. Start the new `Relay.exe` under your usual Windows account. The tray should
-   show the existing paired iPhone. If it asks you to pair, quit and inspect the
+   show the existing paired iPhones. If it asks you to pair, quit and inspect the
    profile paths before proceeding.
 5. If you use sign-in startup or Explorer integration, choose **Enable sign-in
    startup and Explorer menu** from the new tray icon to repoint both entries.
@@ -44,6 +43,8 @@ The script reports presence only because those files are sensitive.
    the tray. Once verified, disable the original firewall rule.
 
 ## Roll back or update
+
+The original Windows pairing remains compatible with older Relay executables. Devices added through the new **Paired iPhones** screen and their queues are available in builds that support multiple iPhones. Removing the original phone revokes it in both versions.
 
 To roll back, quit the new tray, re-enable the original rule if needed, and start
 the original executable. Restore the integration settings from that tray if you

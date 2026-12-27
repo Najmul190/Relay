@@ -33,7 +33,9 @@ static class Program
         var hub=new Hub(root,inbox);
         if(!measure && args.Length>0 && args[0]!="--background")
         {
-            foreach(var file in args) hub.Enqueue(file);
+            var recipient = PhoneWindows.Select(hub);
+            if (recipient != null)
+                foreach (var file in args) hub.Enqueue(file, recipient);
             return;
         }
         using var mutex=new Mutex(true,measure ? null : @"Local\RelayDesktop",out var first);
@@ -55,11 +57,15 @@ static class Program
         tray.BalloonTipClicked+=(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true});
         var status=menu.Items.Add("Relay");
         status.Enabled=false;
-        menu.Opening+=(_,_)=>status.Text=hub.Paired ? $"iPhone paired · {hub.Pending()} pending" : "Ready to pair";
+        menu.Opening += (_, _) =>
+        {
+            int devices = hub.Phones().Length;
+            status.Text = devices == 0 ? "Ready to pair" :
+                $"{devices} paired · {hub.PendingDeliveries().Length} pending";
+        };
         menu.Items.Add(new ToolStripSeparator());
         void Pair()
         {
-            if(hub.Paired) {MessageBox.Show("Your iPhone is paired. Use Forget iPhone to replace it.");return;}
             var options = NetworkInterface.GetAllNetworkInterfaces()
                 .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
                 .SelectMany(adapter =>
@@ -123,7 +129,7 @@ static class Program
             using var timer = new System.Windows.Forms.Timer { Interval = 500 };
             timer.Tick += (_, _) =>
             {
-                if (hub.Paired) { window.Close(); return; }
+                if (hub.InviteAccepted) { window.Close(); return; }
                 var remaining = expiresAt - DateTime.UtcNow;
                 if (remaining <= TimeSpan.Zero)
                 {
@@ -153,7 +159,7 @@ static class Program
         {
             if (transfers is not { IsDisposed: false })
             {
-                var window = new TransferWindow(hub, () => Attempt(Pair));
+                var window = new TransferWindow(hub, owner => Attempt(() => PhoneWindows.Manage(hub, Pair, owner)));
                 transfers = window;
                 void Receive(ReceiveProgress progress) => ui.Post(_ => window.ShowReceiveProgress(progress), null);
                 hub.Receiving += Receive;
@@ -169,15 +175,18 @@ static class Program
         menu.Items.Add("Open received files",null,(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true}));
         menu.Items.Add("Send files…",null,async (_,_)=>{
             using var dialog=new OpenFileDialog {Multiselect=true};
-            if(dialog.ShowDialog()==DialogResult.OK)
-                await Task.Run(()=>Attempt(()=>{foreach(var path in dialog.FileNames) hub.Enqueue(path);}));
+            if (dialog.ShowDialog() != DialogResult.OK) return;
+            var recipient = PhoneWindows.Select(hub);
+            if (recipient != null)
+                await Task.Run(() => Attempt(() => { foreach (var path in dialog.FileNames) hub.Enqueue(path, recipient); }));
         });
         menu.Items.Add("Send folder as ZIP…",null,async (_,_)=>{
             using var dialog=new FolderBrowserDialog();
             if(dialog.ShowDialog()==DialogResult.OK)
             {
-                var source=dialog.SelectedPath;
-                await Task.Run(()=>Attempt(()=>hub.Enqueue(source)));
+                var recipient = PhoneWindows.Select(hub);
+                var source = dialog.SelectedPath;
+                if (recipient != null) await Task.Run(() => Attempt(() => hub.Enqueue(source, recipient)));
             }
         });
         menu.Items.Add("Copy latest received text",null,(_,_)=>Attempt(()=>{
@@ -187,12 +196,14 @@ static class Program
         }));
         menu.Items.Add("Send clipboard text",null,(_,_)=>Attempt(()=>{
             if(!Clipboard.ContainsText()) throw new Exception("Copy text or a link first.");
+            var recipient = PhoneWindows.Select(hub);
+            if (recipient == null) return;
             var tempText=Directory.CreateTempSubdirectory("RelayText");
             var path=Path.Combine(tempText.FullName,"Clipboard.txt");
             try
             {
                 File.WriteAllText(path,Clipboard.GetText());
-                hub.Enqueue(path,"text");
+                hub.Enqueue(path, recipient, "text");
             }
             finally { tempText.Delete(true); }
         }));
@@ -212,9 +223,7 @@ static class Program
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Directory\shell\Send to iPhone via Relay",false);
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\Send to iPhone via Relay",false);
         }));
-        menu.Items.Add("Forget iPhone",null,(_,_)=>{
-            if(MessageBox.Show("Revoke this iPhone? Pending files will no longer be available.","Relay",MessageBoxButtons.YesNo)==DialogResult.Yes) hub.Forget();
-        });
+        menu.Items.Add("Paired iPhones…", null, (_, _) => Attempt(() => PhoneWindows.Manage(hub, Pair)));
         menu.Items.Add("Quit",null,(_,_)=>FormsApp.Exit());
         tray.DoubleClick += (_, _) => Attempt(OpenTransfers);
         if (!measure && args.Length == 0) OpenTransfers();

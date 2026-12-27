@@ -344,7 +344,7 @@ struct Home: View {
                     .confirmationDialog("Remove this PC?", isPresented: $confirmRemoval, titleVisibility: .visible) {
                         Button("Remove PC", role: .destructive, action: removePC)
                     } message: {
-                        Text("Your received files stay on this phone. Choose Forget iPhone on Windows before pairing again.")
+                        Text("Your received files stay on this phone. Remove this iPhone under Paired iPhones on Windows to revoke its access.")
                     }
             }
             .navigationTitle("Connection")

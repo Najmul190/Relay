@@ -17,9 +17,10 @@
 - Queue a PC file while the iPhone is unavailable. Open Relay on the phone. Verify the result before checking that the Windows queue cleared.
 - Change the Windows IPv4 address. Save the new address on the iPhone and confirm that the existing pairing still works. Verify revocation using a disposable pairing after the other checks.
 
+- Pair two phones and name them. Use the transfer window, the tray and Explorer to verify that a send goes only to the selected iPhone. Remove one phone and verify that the other remains paired and keeps its queue.
+
 ## Remaining product work
 
 - Persistent failed history. The Windows window currently supports retrying failed sends while it stays open.
 - Automatic rediscovery after IP changes and reconnect behavior across network transitions.
-- Multiple trusted devices with separate queues and explicit destination selection.
 - Signed Windows distribution and an update flow that preserves the installed path and device trust.

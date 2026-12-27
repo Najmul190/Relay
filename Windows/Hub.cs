@@ -6,14 +6,15 @@ using System.Text.RegularExpressions;
 using System.Buffers;
 
 record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
-record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc);
+record PendingDelivery(Item Item, TrustedPhone Phone);
+record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc, string PhoneName);
 record ReceiveProgress(string Name, long Completed, long Total, double BytesPerSecond);
 class Hub
 {
     public const int Port = 48731;
     public static readonly TimeSpan InviteLifetime = TimeSpan.FromMinutes(3);
     public readonly string Root, Inbox, Queue;
-    readonly string trust;
+    readonly PhoneRegistry phones;
     readonly string history;
     public event Action<string>? Received;
     public event Action? QueueChanged;
@@ -24,13 +25,15 @@ class Hub
     public X509Certificate2 Certificate => identity.Value;
     string? ticket;
     DateTime expiry;
-    public bool Paired => File.Exists(trust);
+    public bool InviteAccepted { get { lock (gate) return inviteAccepted; } }
+    bool inviteAccepted;
+    public TrustedPhone[] Phones() { lock (gate) return phones.List(); }
     public Hub(string root, string inbox)
     {
         Root = Directory.CreateDirectory(root).FullName;
         Inbox = Directory.CreateDirectory(inbox).FullName;
         Queue = Directory.CreateDirectory(Path.Combine(root,"queue")).FullName;
-        trust = Path.Combine(root,"phone");
+        phones = new PhoneRegistry(Root);
         history = Path.Combine(Root, "history");
         identity=new Lazy<X509Certificate2>(()=>OpenIdentity(Path.Combine(root,"identity.pfx")));
     }
@@ -49,6 +52,7 @@ class Hub
     {
         lock(gate)
         {
+            inviteAccepted = false;
             ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             expiry = DateTime.UtcNow + InviteLifetime;
             return JsonSerializer.Serialize(new { host, pin=Certificate.GetCertHashString(HashAlgorithmName.SHA256), ticket });
@@ -58,48 +62,45 @@ class Hub
         address?.GetAddressBytes() is [10, _, _, _] or [172, >=16 and <=31, _, _] or
             [192, 168, _, _] or [169, 254, _, _] or [127, _, _, _];
     public void Cancel() { lock(gate) ticket=null; }
-    public void Forget()
+    public void Revoke(TrustedPhone phone)
     {
-        lock(gate) { ticket=null; File.Delete(trust); }
+        lock (gate) phones.Revoke(phone.Id);
         QueueChanged?.Invoke();
     }
+
+    public void Rename(TrustedPhone phone, string name)
+    {
+        lock (gate) phones.Rename(phone.Id, name);
+        QueueChanged?.Invoke();
+    }
+
     public static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
-    public int Pending()
-    {
-        lock(gate) return Paired ? Directory.EnumerateFiles(Queue,"*."+File.ReadAllText(trust)+".json").Count() : 0;
-    }
-    public Item[] PendingItems()
+
+    public PendingDelivery[] PendingDeliveries()
     {
         lock (gate)
-            return Paired ? PendingItems(File.ReadAllText(trust)) : [];
+            return phones.List().SelectMany(phone => PendingItems(phone.Id).Select(item => new PendingDelivery(item, phone))).ToArray();
     }
 
-    Item[] PendingItems(string owner)
-    {
-        lock (gate)
-            return Directory.GetFiles(Queue, "*." + owner + ".json")
-                .OrderBy(File.GetCreationTimeUtc)
-                .Select(path => JsonSerializer.Deserialize<Item>(File.ReadAllText(path))!)
-                .ToArray();
-    }
+    Item[] PendingItems(string owner) =>
+        Directory.GetFiles(Queue, "*." + owner + ".json")
+            .OrderBy(File.GetCreationTimeUtc)
+            .Select(path => JsonSerializer.Deserialize<Item>(File.ReadAllText(path))!)
+            .ToArray();
 
-    public void CancelDelivery(Guid id)
-    {
-        string? owner;
-        lock (gate) owner = Paired ? File.ReadAllText(trust) : null;
-        if (owner != null) FinishDelivery(id, owner, "Cancelled");
-    }
+    public void CancelDelivery(PendingDelivery delivery) => FinishDelivery(delivery.Item.Id, delivery.Phone.Id, "Cancelled");
 
     public DeliveryRecord[] DeliveryHistory(int limit)
     {
         lock (gate)
         {
             if (!Directory.Exists(history)) return [];
+            var names = phones.List().ToDictionary(phone => phone.Id, phone => phone.Name);
             return new DirectoryInfo(history).EnumerateFiles("*.json")
                 .OrderByDescending(file => file.LastWriteTimeUtc).Take(limit)
                 .Select(file => new DeliveryRecord(JsonSerializer.Deserialize<Item>(File.ReadAllText(file.FullName))!,
                     file.Name.EndsWith(".Sent.json", StringComparison.Ordinal) ? "Sent" : "Cancelled",
-                    file.LastWriteTimeUtc)).ToArray();
+                    file.LastWriteTimeUtc, names.GetValueOrDefault(file.Name.Split('.')[1], "Former iPhone"))).ToArray();
         }
     }
 
@@ -118,6 +119,7 @@ class Hub
         var path = Path.Combine(Queue, id.ToString());
         lock (gate)
         {
+            if (!phones.Contains(owner)) return;
             var meta = path + "." + owner + ".json";
             if (!File.Exists(meta)) return;
             Directory.CreateDirectory(history);
@@ -127,14 +129,11 @@ class Hub
         }
         QueueChanged?.Invoke();
     }
-    public void Enqueue(string source, string kind="file")
+    public void Enqueue(string source, TrustedPhone recipient, string kind = "file")
     {
-        string owner;
-        lock(gate)
-        {
-            if (!Paired) throw new InvalidOperationException("Pair your phone first.");
-            owner=File.ReadAllText(trust);
-        }
+        string owner = recipient.Id;
+        lock (gate)
+            if (!phones.Contains(owner)) throw new InvalidOperationException("This iPhone is no longer paired.");
         var id=Guid.NewGuid();
         var dst=Path.Combine(Queue,id.ToString());
         try
@@ -160,7 +159,7 @@ class Hub
             File.WriteAllText(dst+".tmp",JsonSerializer.Serialize(item));
             lock(gate)
             {
-                if(!Paired || File.ReadAllText(trust)!=owner) throw new InvalidOperationException("The paired device changed.");
+                if (!phones.Contains(owner)) throw new InvalidOperationException("This iPhone was removed while preparing the delivery.");
                 File.Move(dst+".tmp",dst+"."+owner+".json");
             }
         }
@@ -221,7 +220,7 @@ class Hub
                 var owner=Digest(header.Length==71 && header.StartsWith("Bearer ") ? header[7..] : "");
                 lock(gate)
                 {
-                    if(!Paired || File.ReadAllText(trust)!=owner) {ctx.Response.StatusCode=401;return;}
+                    if(!phones.Contains(owner)) {ctx.Response.StatusCode=401;return;}
                 }
                 ctx.Items["owner"]=owner;
             }
@@ -231,19 +230,26 @@ class Hub
             lock(gate)
             {
                 var key=r.Headers["X-Key"].ToString();
-                if(ticket==null || Paired || DateTime.UtcNow>=expiry || r.Headers["X-Ticket"].ToString()!=ticket ||
+                if(ticket==null || DateTime.UtcNow>=expiry || r.Headers["X-Ticket"].ToString()!=ticket ||
                    !Regex.IsMatch(key,@"\A[0-9A-Fa-f]{64}\z")) return Results.Unauthorized();
-                File.WriteAllText(trust,Digest(key));
-                ticket=null;
-                return Results.Ok();
+                if (!phones.Add(Digest(key))) return Results.Conflict();
+                ticket = null;
+                inviteAccepted = true;
             }
+            QueueChanged?.Invoke();
+            return Results.Ok();
         });
-        app.MapGet("/queue",(HttpContext c) => PendingItems((string)c.Items["owner"]!));
+        app.MapGet("/queue", (HttpContext c) => {
+            var owner = (string)c.Items["owner"]!;
+            lock (gate) return phones.Contains(owner) ? Results.Json(PendingItems(owner)) : Results.Unauthorized();
+        });
         app.MapGet("/queue/{id:guid}",(Guid id,HttpContext c) => {
             var path=Path.Combine(Queue,id.ToString());
             lock (gate)
             {
-                if (!File.Exists(path+"."+c.Items["owner"]+".json")) return Results.NotFound();
+                var owner = (string)c.Items["owner"]!;
+                if (!phones.Contains(owner)) return Results.Unauthorized();
+                if (!File.Exists(path+"."+owner+".json")) return Results.NotFound();
                 // Acknowledgement and local cancellation can remove a queued file
                 // while an already-started response still holds its read handle.
                 return Results.Stream(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete),
@@ -297,6 +303,8 @@ class Hub
         await writer.WaitAsync(request.HttpContext.RequestAborted);
         try
         {
+            lock (gate)
+                if (!phones.Contains(owner)) return Results.Unauthorized();
             if(UploadCommitted(path)) return Results.Ok();
             await using(var file=File.Open(path+".part",FileMode.OpenOrCreate,FileAccess.Write,FileShare.Read))
             {
@@ -322,7 +330,7 @@ class Hub
             }
             lock(gate)
             {
-                if(!Paired || File.ReadAllText(trust)!=owner) return Results.Unauthorized();
+                if(!phones.Contains(owner)) return Results.Unauthorized();
                 File.WriteAllText(path+".part:Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
                 using (var marker = File.Create(path + ".commit")) marker.Flush(flushToDisk: true);
                 for (int i = 1; ; i++)

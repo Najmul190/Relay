@@ -4,9 +4,9 @@ using Microsoft.Win32;
 
 sealed class TransferWindow : Form
 {
-    sealed record FailedSend(string Path, string Reason);
+    sealed record FailedSend(string Path, TrustedPhone Phone, string Reason);
     readonly Hub hub;
-    readonly Dictionary<string, FailedSend> failures = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<(string Path, string PhoneId), FailedSend> failures = new();
     readonly Label connection = new() { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
     readonly Label feedback = new() { AutoSize = true, MaximumSize = new Size(600, 0) };
     readonly Label incoming = new() { AutoSize = true, MaximumSize = new Size(640, 0), Visible = false };
@@ -20,7 +20,7 @@ sealed class TransferWindow : Form
     };
     readonly Button send = new() { Text = "Send files…", AutoSize = true };
     readonly Button folder = new() { Text = "Send folder…", AutoSize = true };
-    readonly Button pair = new() { Text = "Pair iPhone…", AutoSize = true };
+    readonly Button pair = new() { Text = "Paired iPhones…", AutoSize = true };
     readonly Button open = new() { Text = "Open received files", AutoSize = true };
     readonly Button cancel = new() { Text = "Cancel delivery", AutoSize = true };
     readonly Button clear = new() { Text = "Clear sent history", AutoSize = true };
@@ -31,7 +31,7 @@ sealed class TransferWindow : Form
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
-    public TransferWindow(Hub hub, Action pairPhone)
+    public TransferWindow(Hub hub, Action<IWin32Window> managePhones)
     {
         this.hub = hub;
         Text = "Relay";
@@ -44,7 +44,8 @@ sealed class TransferWindow : Form
         transfers.AccessibleName = "Pending deliveries and received files";
         transfers.Columns.Add("File", 280);
         transfers.Columns.Add("Status", 125);
-        transfers.Columns.Add("Size", 100);
+        transfers.Columns.Add("iPhone", 130);
+        transfers.Columns.Add("Size", 90);
         transfers.Columns.Add("Date", 155);
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22), ColumnCount = 1, RowCount = 8 };
@@ -73,7 +74,7 @@ sealed class TransferWindow : Form
         layout.Controls.Add(footer, 0, 7);
         Controls.Add(layout);
 
-        pair.Click += (_, _) => { pairPhone(); RefreshTransfers(); };
+        pair.Click += (_, _) => { managePhones(this); RefreshTransfers(); };
         send.Click += async (_, _) =>
         {
             using var dialog = new OpenFileDialog { Multiselect = true };
@@ -97,10 +98,10 @@ sealed class TransferWindow : Form
         };
         cancel.Click += (_, _) =>
         {
-            if (Selection is not Item item) return;
-            if (MessageBox.Show(this, $"Remove {item.Name} from the delivery queue? A transfer already underway may still finish. The original stays in place.",
+            if (Selection is not PendingDelivery delivery) return;
+            if (MessageBox.Show(this, $"Remove {delivery.Item.Name} from the queue for {delivery.Phone.Name}? A transfer already underway may still finish. The original stays in place.",
                 "Cancel delivery", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            try { hub.CancelDelivery(item.Id); RefreshTransfers(); }
+            try { hub.CancelDelivery(delivery); RefreshTransfers(); }
             catch (Exception error) { feedback.Text = error.Message; }
         };
         clear.Click += (_, _) =>
@@ -112,7 +113,7 @@ sealed class TransferWindow : Form
         };
         retry.Click += async (_, _) =>
         {
-            if (Selection is FailedSend failure) await QueueFiles([failure.Path]);
+            if (Selection is FailedSend failure) await QueueFiles([failure.Path], failure.Phone);
         };
         foreach (var control in new Control[] { this, transfers })
         {
@@ -149,11 +150,12 @@ sealed class TransferWindow : Form
     void ResizeColumns()
     {
         var width = Math.Max(400, transfers.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
-        transfers.Columns[0].Width = width * 43 / 100;
+        transfers.Columns[0].Width = width * 31 / 100;
         transfers.Columns[1].Width = width * 18 / 100;
-        transfers.Columns[2].Width = width * 14 / 100;
-        transfers.Columns[3].Width = width - transfers.Columns[0].Width - transfers.Columns[1].Width
-            - transfers.Columns[2].Width;
+        transfers.Columns[2].Width = width * 18 / 100;
+        transfers.Columns[3].Width = width * 12 / 100;
+        transfers.Columns[4].Width = width - transfers.Columns[0].Width - transfers.Columns[1].Width
+            - transfers.Columns[2].Width - transfers.Columns[3].Width;
     }
 
     void ApplyTheme()
@@ -183,15 +185,15 @@ sealed class TransferWindow : Form
 
     object? Selection => transfers.SelectedItems.Count == 0 ? null : transfers.SelectedItems[0].Tag;
 
-    bool AcceptDrop(IDataObject? data) => !copying && hub.Paired && data?.GetDataPresent(DataFormats.FileDrop) == true;
+    bool AcceptDrop(IDataObject? data) => !copying && hub.Phones().Length > 0 && data?.GetDataPresent(DataFormats.FileDrop) == true;
 
     void UpdateActions()
     {
-        bool paired = hub.Paired;
+        bool paired = hub.Phones().Length > 0;
         send.Enabled = folder.Enabled = paired && !copying;
-        pair.Visible = !paired;
-        cancel.Enabled = Selection is Item;
-        retry.Enabled = paired && !copying && Selection is FailedSend;
+        pair.Text = paired ? "Paired iPhones…" : "Pair iPhone…";
+        cancel.Enabled = Selection is PendingDelivery;
+        retry.Enabled = !copying && Selection is FailedSend failure && hub.Phones().Any(phone => phone.Id == failure.Phone.Id);
     }
 
     public void ShowReceiveProgress(ReceiveProgress progress)
@@ -234,26 +236,26 @@ sealed class TransferWindow : Form
         transfers.BeginUpdate();
         try
         {
-            var pending = hub.PendingItems();
-            connection.Text = hub.Paired
-                ? pending.Length == 0 ? "iPhone paired · Queue clear" : $"iPhone paired · {pending.Length} waiting for pickup"
-                : "Pair your iPhone to start sharing over your local network.";
+            var devices = hub.Phones();
+            var pending = hub.PendingDeliveries();
+            connection.Text = devices.Length == 0 ? "Pair your iPhone to start sharing over your local network."
+                : $"{devices.Length} paired · {pending.Length} waiting for pickup";
             if (!copying && feedback.Text.Length == 0)
                 feedback.Text = "Drop files or folders here to send.";
             transfers.Items.Clear();
-            foreach (var item in pending)
-                AddRow(item.Name, "Waiting", item.Size, "", item);
+            foreach (var delivery in pending)
+                AddRow(delivery.Item.Name, "Waiting", delivery.Phone.Name, delivery.Item.Size, "", delivery);
             foreach (var failure in failures.Values)
             {
-                var row = new ListViewItem([Path.GetFileName(failure.Path), "Failed", "", ""]) { Tag = failure };
+                var row = new ListViewItem([Path.GetFileName(failure.Path), "Failed", failure.Phone.Name, "", ""]) { Tag = failure };
                 transfers.Items.Add(row);
             }
             foreach (var file in new DirectoryInfo(hub.Inbox).EnumerateFiles()
                 .OrderByDescending(file => file.CreationTimeUtc).Take(100))
-                AddRow(file.Name, "Received", file.Length, file.CreationTime.ToString("g"), file.FullName);
+                AddRow(file.Name, "Received", "", file.Length, file.CreationTime.ToString("g"), file.FullName);
             var history = hub.DeliveryHistory(100);
             foreach (var delivery in history)
-                AddRow(delivery.Item.Name, delivery.Status, delivery.Item.Size, delivery.FinishedUtc.ToLocalTime().ToString("g"), delivery);
+                AddRow(delivery.Item.Name, delivery.Status, delivery.PhoneName, delivery.Item.Size, delivery.FinishedUtc.ToLocalTime().ToString("g"), delivery);
             clear.Enabled = history.Length > 0;
             foreach (ListViewItem row in transfers.Items)
                 if (Equals(row.Tag, selected)) { row.Selected = true; break; }
@@ -262,16 +264,18 @@ sealed class TransferWindow : Form
         finally { transfers.EndUpdate(); UpdateActions(); }
     }
 
-    void AddRow(string name, string status, long bytes, string date, object value)
+    void AddRow(string name, string status, string phone, long bytes, string date, object value)
     {
         string size = bytes >= 1024 * 1024 ? $"{bytes / 1048576d:N1} MB"
             : bytes >= 1024 ? $"{bytes / 1024d:N1} KB" : $"{bytes:N0} B";
-        transfers.Items.Add(new ListViewItem([name, status, size, date]) { Tag = value });
+        transfers.Items.Add(new ListViewItem([name, status, phone, size, date]) { Tag = value });
     }
 
-    async Task QueueFiles(string[] paths)
+    async Task QueueFiles(string[] paths, TrustedPhone? recipient = null)
     {
         if (copying || paths.Length == 0) return;
+        recipient ??= PhoneWindows.Select(hub, this);
+        if (recipient == null) return;
         copying = true;
         UpdateActions();
         int added = 0;
@@ -284,13 +288,13 @@ sealed class TransferWindow : Form
                 feedback.Text = $"Preparing {Path.GetFileName(path)} ({added + errors.Count + 1} of {paths.Length})…";
                 try
                 {
-                    await Task.Run(() => hub.Enqueue(path));
-                    failures.Remove(path);
+                    await Task.Run(() => hub.Enqueue(path, recipient));
+                    failures.Remove((path, recipient.Id));
                     added++;
                 }
                 catch (Exception error)
                 {
-                    failures[path] = new FailedSend(path, error.Message);
+                    failures[(path, recipient.Id)] = new FailedSend(path, recipient, error.Message);
                     errors.Add($"{Path.GetFileName(path)}: {error.Message}");
                 }
             }
@@ -300,7 +304,7 @@ sealed class TransferWindow : Form
             copying = false;
             if (!IsDisposed)
             {
-                feedback.Text = errors.Count == 0 ? $"Queued {added} for your iPhone."
+                feedback.Text = errors.Count == 0 ? $"Queued {added} for {recipient.Name}."
                     : $"Queued {added}. {errors.Count} could not be added. {errors[0]}";
                 RefreshTransfers();
             }

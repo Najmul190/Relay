@@ -13,8 +13,8 @@ static class Tests
             File.WriteAllText(Path.Combine(hub.Root, "phone"), Hub.Digest(new string('a', 64)));
             var received = Path.Combine(hub.Inbox, "Received.txt");
             File.WriteAllText(received, "Ready");
-            hub.Enqueue(received);
-            using var window = new TransferWindow(hub, () => throw new InvalidOperationException("Already paired"));
+            hub.Enqueue(received, hub.Phones().Single());
+            using var window = new TransferWindow(hub, _ => throw new InvalidOperationException("Already paired"));
             window.Show();
             var list = window.Controls[0].Controls.OfType<ListView>().Single();
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Waiting" ||
@@ -32,7 +32,7 @@ static class Tests
                 window.DrawToBitmap(frame, window.Bounds with { X = 0, Y = 0 });
                 frame.Save(screenshot, System.Drawing.Imaging.ImageFormat.Png);
             }
-            hub.CancelDelivery(hub.PendingItems().Single().Id);
+            hub.CancelDelivery(hub.PendingDeliveries().Single());
             window.RefreshTransfers();
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Received" ||
                 list.Items[1].SubItems[1].Text != "Cancelled")
@@ -73,7 +73,15 @@ static class Tests
             client.DefaultRequestHeaders.Authorization=new("Bearer",key);
         }
         Check((await client.GetAsync("/queue")).StatusCode==HttpStatusCode.Unauthorized);
-        await Pair('a');
+        var firstOwner = Hub.Digest(new string('a', 64));
+        var originalTrust = Path.Combine(hub.Root, "phone");
+        File.WriteAllText(originalTrust, firstOwner);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", new string('a',64));
+        var originalPhone = hub.Phones().Single();
+        Check(originalPhone.Id == firstOwner);
+        hub.Rename(originalPhone, "Personal");
+        Check(File.ReadAllText(originalTrust) == firstOwner);
+        Check(hub.Phones().Single().Name == "Personal");
         for(int i=0;i<2;i++)
         {
             var path="/upload/"+Guid.NewGuid();
@@ -103,12 +111,12 @@ static class Tests
         Check((await client.PutAsync("/upload/"+Guid.NewGuid()+"?size=1&offset=0&name=..%5Cx",new StringContent("x"))).StatusCode==HttpStatusCode.BadRequest);
         foreach(var folder in new[] { hub.Root, hub.Queue, root.FullName })
         {
-            try { hub.Enqueue(folder); throw new Exception("App data archive was allowed"); }
+            try { hub.Enqueue(folder, originalPhone); throw new Exception("App data archive was allowed"); }
             catch(InvalidOperationException) {}
         }
         Check(!Directory.EnumerateFiles(hub.Queue).Any());
-        hub.Enqueue(file);
-        Check(hub.Pending()==1);
+        hub.Enqueue(file, originalPhone);
+        Check(hub.PendingDeliveries().Length==1);
         var item=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
         Check(item.Sha256==Hub.Digest("abcdef"));
         client.DefaultRequestHeaders.Range=new RangeHeaderValue(3,null);
@@ -119,27 +127,52 @@ static class Tests
             Check(await ranged.Content.ReadAsStringAsync()=="def");
         }
         client.DefaultRequestHeaders.Range=null;
-        hub.Forget();
-        Check((await client.GetAsync("/queue")).StatusCode==HttpStatusCode.Unauthorized);
         await Pair('b');
-        Check(hub.Pending()==0);
+        Check(hub.InviteAccepted);
+        Check(File.ReadAllText(originalTrust) == firstOwner);
+        var secondPhone = hub.Phones().Single(phone => phone.Id != firstOwner);
+        var reopened = new Hub(hub.Root, hub.Inbox);
+        Check(reopened.Phones().Length == 2);
+        Check(reopened.Phones().Single(phone => phone.Id == firstOwner).Name == "Personal");
         Check(await client.GetStringAsync("/queue")=="[]");
+        Check(await client.GetStringAsync("/upload/"+recovered)=="0");
         Check((await client.GetAsync("/queue/"+item.Id)).StatusCode==HttpStatusCode.NotFound);
-        hub.Enqueue(hub.Inbox);
+        (await client.DeleteAsync("/queue/"+item.Id)).EnsureSuccessStatusCode();
+        Check(hub.PendingDeliveries().Single().Phone.Id == firstOwner);
+        hub.Enqueue(hub.Inbox, secondPhone);
+        var secondId = hub.PendingDeliveries().Single(delivery => delivery.Phone.Id == secondPhone.Id).Item.Id;
+        client.DefaultRequestHeaders.Authorization=new("Bearer",new string('a',64));
+        Check((await client.GetFromJsonAsync<Item[]>("/queue"))!.Single().Id == item.Id);
+        Check((await client.GetAsync("/queue/"+secondId)).StatusCode==HttpStatusCode.NotFound);
+        hub.Revoke(originalPhone);
+        Check(!File.Exists(originalTrust));
+        Check((await client.GetAsync("/queue")).StatusCode==HttpStatusCode.Unauthorized);
+        client.DefaultRequestHeaders.Remove("X-Ticket");
+        client.DefaultRequestHeaders.Remove("X-Key");
+        using (var invite = JsonDocument.Parse(hub.Invite("127.0.0.1")))
+        {
+            client.DefaultRequestHeaders.Add("X-Ticket", invite.RootElement.GetProperty("ticket").GetString());
+            client.DefaultRequestHeaders.Add("X-Key", new string('a', 64));
+        }
+        Check((await client.PostAsync("/pair", null)).StatusCode == HttpStatusCode.Conflict);
+        Check(!hub.InviteAccepted);
+        Check(hub.Phones().Single().Id == secondPhone.Id);
+        client.DefaultRequestHeaders.Authorization=new("Bearer",new string('b',64));
+        Check(hub.PendingDeliveries().Single().Item.Id == secondId);
         var zip=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
         Check(zip.Name=="inbox.zip");
         using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync("/queue/"+zip.Id)))) Check(archive.Entries.Count==3);
         (await client.DeleteAsync("/queue/"+zip.Id)).EnsureSuccessStatusCode();
         Check(await client.GetStringAsync("/queue")=="[]");
-        hub.Enqueue(file);
-        var cancelled=hub.PendingItems().Single();
-        hub.CancelDelivery(cancelled.Id);
-        hub.CancelDelivery(cancelled.Id);
-        Check(hub.PendingItems().Length==0 && File.Exists(file));
-        Check((await client.GetAsync("/queue/"+cancelled.Id)).StatusCode==HttpStatusCode.NotFound);
+        hub.Enqueue(file, secondPhone);
+        var cancelled=hub.PendingDeliveries().Single();
+        hub.CancelDelivery(cancelled);
+        hub.CancelDelivery(cancelled);
+        Check(hub.PendingDeliveries().Length==0 && File.Exists(file));
+        Check((await client.GetAsync("/queue/"+cancelled.Item.Id)).StatusCode==HttpStatusCode.NotFound);
         var history=hub.DeliveryHistory(10);
         Check(history.Length==2 && history.Single(entry=>entry.Item.Id==zip.Id).Status=="Sent" &&
-            history.Single(entry=>entry.Item.Id==cancelled.Id).Status=="Cancelled");
+            history.Single(entry=>entry.Item.Id==cancelled.Item.Id).Status=="Cancelled");
         hub.ClearHistory();
         Check(hub.DeliveryHistory(10).Length==0 && File.Exists(file));
         receiver.Dispose();

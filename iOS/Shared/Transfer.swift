@@ -179,6 +179,9 @@ final class Transfer {
             }
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 409 && path == "/pair" {
+            throw Failure("This pairing credential was already used. Open a new pairing code on the PC and try again.")
+        }
         if status == 409 && method == "PUT" { throw TransferResponse.offsetChanged }
         if status == 404 && path.hasPrefix("/queue/") { throw TransferResponse.deliveryRemoved }
         if status == 403 { throw Failure("The PC rejected this network. Connect to the same home network.") }
