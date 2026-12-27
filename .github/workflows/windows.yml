@@ -14,13 +14,15 @@ jobs:
   test:
     runs-on: windows-2022
     timeout-minutes: 15
+    env:
+      RELAY_PREVIEW_SUFFIX: preview.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
       - name: Build
-        run: dotnet build Windows/Relay.csproj -c Release
+        run: dotnet build Windows/Relay.csproj -c Release "-p:VersionSuffix=$env:RELAY_PREVIEW_SUFFIX" "-p:SourceRevisionId=$env:GITHUB_SHA"
       - name: Test transfers
         run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test
       - name: Check native DNS-SD registration
@@ -56,13 +58,21 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          dotnet publish Windows/Relay.csproj -c Release --no-build -o dist/Relay
+          dotnet publish Windows/Relay.csproj -c Release --no-build -o dist/Relay "-p:VersionSuffix=$env:RELAY_PREVIEW_SUFFIX" "-p:SourceRevisionId=$env:GITHUB_SHA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Item -LiteralPath dist/Relay/Relay.dll).VersionInfo.ProductVersion
+          $launcherVersion = (Get-Item -LiteralPath dist/Relay/Relay.exe).VersionInfo.ProductVersion
+          $expectedSuffix = "-$($env:RELAY_PREVIEW_SUFFIX)+$($env:GITHUB_SHA)"
+          if (!$version -or !$version.EndsWith($expectedSuffix) -or $launcherVersion -ne $version) {
+            throw 'The published Windows executable and assembly must carry the same preview version and source commit.'
+          }
           $package = .\Windows\New-RelayWindowsPackage.ps1 -PublishDirectory dist/Relay -OutputDirectory dist/Relay-Package
           if ($package.Signed) { throw 'Preview builds should produce the unsigned package.' }
           Copy-Item -LiteralPath Windows/Update-RelayInstallation.ps1 -Destination dist/Relay-Package/
           $commit = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw 'The package checkout does not match the workflow commit.' }
+          "Relay $version" | Add-Content $env:GITHUB_STEP_SUMMARY
+          Write-Host "::notice::Relay $version"
           "Build commit $commit" | Add-Content $env:GITHUB_STEP_SUMMARY
           $hash = $package.Sha256
           Write-Host "::notice::Relay-Windows.zip SHA-256 $hash"

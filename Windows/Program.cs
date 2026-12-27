@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using Microsoft.Win32;
 using FormsApp = System.Windows.Forms.Application;
 
@@ -167,6 +168,14 @@ static class Program
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\Send to iPhone via Relay",false);
         }));
         menu.Items.Add("Paired iPhones…", null, (_, _) => Attempt(() => PhoneWindows.Manage(hub, Pair)));
+        menu.Items.Add("About Relay", null, (_, _) =>
+        {
+            var assembly = typeof(Program).Assembly;
+            var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                ?? assembly.GetName().Version?.ToString();
+            var path = Environment.ProcessPath ?? "Unavailable";
+            MessageBox.Show($"Relay {version}\n\nRunning from\n{path}", "About Relay", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        });
         menu.Items.Add("Quit",null,(_,_)=>FormsApp.Exit());
         tray.DoubleClick += (_, _) => Attempt(OpenTransfers);
         if (!measure && args.Length == 0) OpenTransfers();
