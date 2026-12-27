@@ -27,6 +27,14 @@ Sign in to GitHub to download the artifacts. Both workflows built commit `1a630b
 
 Files from iPhone land in `Downloads\Relay` on Windows. SideStore saves incoming files under **Files → On My iPhone → Relay**. In LiveContainer, open a received file in Relay to export it.
 
+## If connecting times out
+
+1. Keep Relay running in the Windows tray. Connect both devices to the same home network and avoid guest Wi-Fi. On iPhone, open **Settings → Privacy & Security → Local Network** and allow **Relay** for SideStore or **LiveContainer** for the guest app.
+2. In the Windows tray, open **Pair iPhone** and pick the IPv4 address of the Wi-Fi or Ethernet adapter on that network. If your iPhone is already paired and shows a different address, update it under **Connection** and keep the existing pairing.
+3. In Windows PowerShell, run `Test-NetConnection -ComputerName <PC-IP> -Port 48731` with that IPv4 address. A failed TCP test means the PC itself could not reach the listener at that address. A successful test confirms the local listener responds, so continue checking the firewall and the path from the phone.
+4. If you moved Relay to a new folder, use **About Relay** in the tray to find the executable in use. On a trusted home network, check that Windows Firewall allows that executable on TCP `48731` for the Private profile and local subnet. [Windows migration and firewall steps](https://github.com/Najmul190/Relay/blob/codex/relay-installation/docs/windows-migration.md)
+5. To check the path from the phone, open `https://<PC-IP>:48731/health` in Safari using the same IPv4 address. A certificate warning indicates Safari reached an HTTPS listener. Close the page at the warning. If Safari also times out, check the firewall rule and whether the network isolates devices from each other.
+
 ## Everyday use
 
 - **Send to several iPhones.** Name your phones and set each one’s send and receive permissions under **Paired iPhones**. Relay keeps a separate queue for each phone.
