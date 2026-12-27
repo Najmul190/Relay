@@ -1,12 +1,18 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.NetworkInformation;
 using Microsoft.Win32;
 using QRCoder;
 using FormsApp = System.Windows.Forms.Application;
 
 static class Program
 {
+    sealed record PairingAddress(IPAddress Address, string Adapter, bool HasGateway)
+    {
+        public override string ToString() => $"{Adapter} · {Address}";
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -54,30 +60,90 @@ static class Program
         void Pair()
         {
             if(hub.Paired) {MessageBox.Show("Your iPhone is paired. Use Forget iPhone to replace it.");return;}
-            using var window=new Form {Text="Pair iPhone · Relay",ClientSize=new Size(400,470),StartPosition=FormStartPosition.CenterScreen};
-            var addresses=new ComboBox {Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};
-            var picture=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom};
-            var label=new Label {Text="Choose your local Wi-Fi or Ethernet address.\nScan in Relay on iPhone within 3 minutes.",Height=55,Dock=DockStyle.Bottom,TextAlign=ContentAlignment.MiddleCenter};
-            window.Controls.AddRange([picture,addresses,label]);
-            addresses.SelectedIndexChanged+=(_,_)=>{
-                var json=hub.Invite((string)addresses.SelectedItem!);
-                using var data=QRCodeGenerator.GenerateQrCode(json,QRCodeGenerator.ECCLevel.M);
-                using var code=new PngByteQRCode(data);
-                using var stream=new MemoryStream(code.GetGraphic(8));
-                using var bitmap=Image.FromStream(stream);
-                picture.Image?.Dispose();
-                picture.Image=new Bitmap(bitmap);
+            var options = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
+                .SelectMany(adapter =>
+                {
+                    var properties = adapter.GetIPProperties();
+                    bool hasGateway = properties.GatewayAddresses.Any(gateway =>
+                        gateway.Address.AddressFamily == AddressFamily.InterNetwork && !gateway.Address.Equals(IPAddress.Any));
+                    return properties.UnicastAddresses.Select(entry => new PairingAddress(entry.Address, adapter.Name, hasGateway));
+                })
+                .Where(option => Hub.IsLocalAddress(option.Address) && !IPAddress.IsLoopback(option.Address))
+                .OrderByDescending(option => option.HasGateway)
+                .ThenBy(option => option.Adapter)
+                .ToArray();
+            if (options.Length == 0)
+            {
+                MessageBox.Show("Connect to a private Wi-Fi or Ethernet network first.", "Pair iPhone");
+                return;
+            }
+            using var window = new Form
+            {
+                Text = "Pair iPhone · Relay", ClientSize = new Size(440, 515),
+                StartPosition = FormStartPosition.CenterScreen, AutoScaleMode = AutoScaleMode.Dpi,
+                MinimumSize = new Size(400, 450), ShowInTaskbar = false
             };
-            foreach(var ip in Dns.GetHostAddresses(Dns.GetHostName()).Where(ip=>ip.AddressFamily==AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip)))
-                addresses.Items.Add(ip.ToString());
-            if(addresses.Items.Count==0) {MessageBox.Show("Connect to a local network first.");return;}
-            addresses.SelectedIndex=0;
-            using var timer=new System.Windows.Forms.Timer {Interval=500};
-            timer.Tick+=(_,_)=>{if(hub.Paired) window.Close();};
-            timer.Start();
-            window.ShowDialog();
-            hub.Cancel();
-            picture.Image?.Dispose();
+            var addresses = new ComboBox { Dock = DockStyle.Fill,
+                DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Windows network address" };
+            var picture = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom,
+                AccessibleName = "Pairing QR code", Margin = new Padding(10) };
+            var instructions = new Label { Text = "On your iPhone, open Relay and tap Scan QR code.", AutoSize = true };
+            var statusLabel = new Label { AutoSize = true, AccessibleName = "Pairing code expiration" };
+            var renew = new Button { Text = "Get a new code", AutoSize = true };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(22) };
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(instructions, 0, 0);
+            layout.Controls.Add(addresses, 0, 1);
+            layout.Controls.Add(picture, 0, 2);
+            layout.Controls.Add(statusLabel, 0, 3);
+            layout.Controls.Add(renew, 0, 4);
+            window.Controls.Add(layout);
+            DateTime expiresAt = default;
+            void GenerateCode()
+            {
+                if (addresses.SelectedItem is not PairingAddress selected) return;
+                var json = hub.Invite(selected.Address.ToString());
+                expiresAt = DateTime.UtcNow + Hub.InviteLifetime;
+                using var data = QRCodeGenerator.GenerateQrCode(json, QRCodeGenerator.ECCLevel.M);
+                using var code = new PngByteQRCode(data);
+                using var stream = new MemoryStream(code.GetGraphic(8));
+                using var bitmap = Image.FromStream(stream);
+                picture.Image?.Dispose();
+                picture.Image = new Bitmap(bitmap);
+                statusLabel.Text = "Waiting for your iPhone";
+            }
+            addresses.Items.AddRange(options);
+            addresses.SelectedIndexChanged += (_, _) => GenerateCode();
+            renew.Click += (_, _) => GenerateCode();
+            using var timer = new System.Windows.Forms.Timer { Interval = 500 };
+            timer.Tick += (_, _) =>
+            {
+                if (hub.Paired) { window.Close(); return; }
+                var remaining = expiresAt - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    statusLabel.Text = "Code expired. Get a new code to continue.";
+                    picture.Image?.Dispose();
+                    picture.Image = null;
+                }
+                else statusLabel.Text = $"Code expires in {remaining.Minutes}:{remaining.Seconds:00}";
+            };
+            try
+            {
+                addresses.SelectedIndex = 0;
+                timer.Start();
+                window.ShowDialog();
+            }
+            finally
+            {
+                hub.Cancel();
+                picture.Image?.Dispose();
+            }
         }
         void Attempt(Action action)
         {

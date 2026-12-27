@@ -55,6 +55,11 @@ static class Tests
             ServerCertificateCustomValidationCallback=(_,cert,_,_)=>cert!.Equals(hub.Certificate)
         }) {BaseAddress=new Uri("https://"+receiver.Endpoint), Timeout=TimeSpan.FromSeconds(10)};
         void Check(bool ok) { if(!ok) throw new Exception("Verification failed"); }
+        Check(Hub.IsLocalAddress(IPAddress.Loopback));
+        Check(Hub.IsLocalAddress(IPAddress.Parse("192.168.1.5")));
+        Check(Hub.IsLocalAddress(IPAddress.Parse("169.254.1.5")));
+        Check(!Hub.IsLocalAddress(IPAddress.Parse("172.32.1.5")));
+        Check(!Hub.IsLocalAddress(IPAddress.IPv6Loopback));
         async Task Pair(char ch)
         {
             var key=new string(ch,64);

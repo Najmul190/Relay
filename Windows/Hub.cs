@@ -11,6 +11,7 @@ record ReceiveProgress(string Name, long Completed, long Total, double BytesPerS
 class Hub
 {
     public const int Port = 48731;
+    public static readonly TimeSpan InviteLifetime = TimeSpan.FromMinutes(3);
     public readonly string Root, Inbox, Queue;
     readonly string trust;
     readonly string history;
@@ -49,10 +50,13 @@ class Hub
         lock(gate)
         {
             ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            expiry = DateTime.UtcNow.AddMinutes(3);
+            expiry = DateTime.UtcNow + InviteLifetime;
             return JsonSerializer.Serialize(new { host, pin=Certificate.GetCertHashString(HashAlgorithmName.SHA256), ticket });
         }
     }
+    public static bool IsLocalAddress(System.Net.IPAddress? address) =>
+        address?.GetAddressBytes() is [10, _, _, _] or [172, >=16 and <=31, _, _] or
+            [192, 168, _, _] or [169, 254, _, _] or [127, _, _, _];
     public void Cancel() { lock(gate) ticket=null; }
     public void Forget()
     {
@@ -206,8 +210,7 @@ class Hub
         });
         var app=builder.Build();
         app.Use(async (ctx,next) => {
-            var ip=ctx.Connection.RemoteIpAddress?.GetAddressBytes();
-            if(ip is not ([10,_,_,_] or [172,>=16 and <=31,_,_] or [192,168,_,_] or [169,254,_,_] or [127,_,_,_]))
+            if(!IsLocalAddress(ctx.Connection.RemoteIpAddress))
             {
                 ctx.Response.StatusCode=403;
                 return;
