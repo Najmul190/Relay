@@ -132,6 +132,7 @@ static class Tests
         hub.Rename(originalPhone, "Personal");
         Check(File.ReadAllText(originalTrust) == firstOwner);
         Check(hub.Phones().Single().Name == "Personal");
+        await TestOffsetWaitsForAcceptedChunk(hub, client, firstOwner);
         for(int i=0;i<2;i++)
         {
             var path="/upload/"+Guid.NewGuid();
@@ -245,6 +246,7 @@ static class Tests
         Check(zip.Name=="inbox.zip");
         using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync("/queue/"+zip.Id)))) Check(archive.Entries.Count==3);
         (await client.DeleteAsync("/queue/"+zip.Id)).EnsureSuccessStatusCode();
+        (await client.DeleteAsync("/queue/"+zip.Id)).EnsureSuccessStatusCode();
         Check(await client.GetStringAsync("/queue")=="[]");
         hub.SetAccess(secondPhone, PhoneAccess.Both);
         Check(File.Exists(Path.Combine(hub.Root, "phones", secondPhone.Id + ".txt")));
@@ -262,6 +264,49 @@ static class Tests
         Check(hub.DeliveryHistory(10).Length==0 && File.Exists(file));
         receiver.Dispose();
         root.Delete(true);
+    }
+
+    static async Task TestOffsetWaitsForAcceptedChunk(Hub hub, HttpClient client, string owner)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var body = new HeldChunk(timeout.Token);
+        var id = Guid.NewGuid();
+        var path = "/upload/" + id;
+        var staging = Path.Combine(hub.Root, owner + "." + id + ".part");
+        var upload = client.PutAsync(path + "?size=9&name=fixture.txt&offset=0", body, timeout.Token);
+        Task<string> offset;
+        try
+        {
+            while (!File.Exists(staging)) await Task.Delay(15, timeout.Token);
+            offset = client.GetStringAsync(path, timeout.Token);
+            var result = await Task.WhenAny(offset, Task.Delay(200, timeout.Token));
+            if (result == offset) throw new InvalidOperationException("An offset read completed before the upload chunk finished.");
+        }
+        finally { body.Release(); }
+        using var response = await upload;
+        response.EnsureSuccessStatusCode();
+        if (await offset != "6") throw new InvalidOperationException("The offset read missed part of the accepted upload.");
+    }
+
+    sealed class HeldChunk(CancellationToken timeout) : HttpContent
+    {
+        readonly TaskCompletionSource continuation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => continuation.TrySetResult();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 6;
+            return true;
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await stream.WriteAsync("abc"u8.ToArray(), timeout);
+            await stream.FlushAsync(timeout);
+            await continuation.Task.WaitAsync(timeout);
+            await stream.WriteAsync("def"u8.ToArray(), timeout);
+        }
     }
 
     static void ExpectMissing(Action send)

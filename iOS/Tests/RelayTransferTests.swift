@@ -301,6 +301,30 @@ final class RelayTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelDuringReconnectStopsFurtherRequests() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); Stub.respond(using: nil) }
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        Stub.respond { request in
+            requests.withLock { $0 += 1 }
+            XCTAssertEqual(request.url?.path, "/queue")
+            return Reply(status: 0, networkError: .networkConnectionLost)
+        }
+        let client = try transfer()
+        let task = Task {
+            try await client.collect(into: root, staging: root, onReconnect: {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }) { _ in }
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation before probing again")
+        } catch is CancellationError { }
+        XCTAssertEqual(requests.withLock { $0 }, 1)
+    }
+
+    @MainActor
     func testRetryAcknowledgesAFileAlreadyMovedWithoutDownloadingItAgain() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let inbox = root.appendingPathComponent("inbox")
