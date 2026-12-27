@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 import os
+import Darwin
 @testable import Relay
 
 final class RelayTransferTests: XCTestCase {
@@ -377,6 +378,50 @@ final class RelayTransferTests: XCTestCase {
         XCTAssertEqual(count, 1)
         XCTAssertEqual(try Data(contentsOf: inbox.appendingPathComponent("hello.txt")), Data("abc".utf8))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path), ["hello.txt"])
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+    }
+
+    @MainActor
+    func testDownloadStorageFailureDescribesLocalRecovery() {
+        let fullDisk = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+        let wrapped = NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue,
+                              userInfo: [NSUnderlyingErrorKey: fullDisk])
+        let quota = NSError(domain: NSPOSIXErrorDomain, code: Int(EDQUOT))
+        for failure in [fullDisk, wrapped, quota, CocoaError(.fileWriteOutOfSpace) as NSError] {
+            let message = downloadFailure(failure).localizedDescription
+            XCTAssertTrue(message.contains("This iPhone ran out of storage space"))
+            XCTAssertTrue(message.contains("Check for deliveries"))
+        }
+        let refused = CocoaError(.fileWriteNoPermission)
+        XCTAssertEqual((downloadFailure(refused) as? CocoaError)?.code, .fileWriteNoPermission)
+        XCTAssertTrue(downloadFailure(CancellationError()) is CancellationError)
+    }
+
+    @MainActor
+    func testOverlongPartialRestartsAndSavesVerifiedContents() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let inbox = root.appendingPathComponent("inbox")
+        let staging = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); Stub.respond(using: nil) }
+
+        let id = UUID().uuidString
+        let partial = staging.appendingPathComponent(id)
+        try Data("overlong partial".utf8).write(to: partial)
+        let manifest = try JSONSerialization.data(withJSONObject: [
+            ["id": id, "size": 3, "kind": "file", "name": "verified.txt",
+             "sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"]
+        ])
+        Stub.respond { request in
+            if request.url?.path == "/queue" { return Reply(status: 200, data: manifest) }
+            if request.httpMethod == "DELETE" { return Reply(status: 200) }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=0-2")
+            return Reply(status: 206, data: Data("abc".utf8), headers: ["Content-Range": "bytes 0-2/3"])
+        }
+        let count = try await transfer().collect(into: inbox, staging: staging) { _ in }
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(try Data(contentsOf: inbox.appendingPathComponent("verified.txt")), Data("abc".utf8))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
     }
 

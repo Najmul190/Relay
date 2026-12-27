@@ -12,6 +12,18 @@ struct Failure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+func downloadFailure(_ error: Error) -> Error {
+    let storageError = error as NSError
+    let underlying = storageError.userInfo[NSUnderlyingErrorKey] as? NSError
+    let outOfSpace = [storageError, underlying].compactMap { $0 }.contains { cause in
+        (cause.domain == NSCocoaErrorDomain && cause.code == CocoaError.fileWriteOutOfSpace.rawValue) ||
+        (cause.domain == NSPOSIXErrorDomain && (cause.code == Int(ENOSPC) || cause.code == Int(EDQUOT)))
+    }
+    return outOfSpace
+        ? Failure("This iPhone ran out of storage space. Free some space, then tap Check for deliveries to resume.")
+        : error
+}
+
 struct BatchSendInterruption: LocalizedError {
     let confirmed: Int
     let total: Int
@@ -469,11 +481,17 @@ final class Transfer {
             let marker = staging.appendingPathComponent(item.id + ".commit")
             let moved = fm.fileExists(atPath: marker.path) && !fm.fileExists(atPath: partial.path)
             if !moved && !UserDefaults.standard.bool(forKey:receipt) {
-                if !fm.fileExists(atPath:partial.path) { fm.createFile(atPath:partial.path,contents:nil) }
+                if !fm.fileExists(atPath: partial.path) {
+                    try Data().write(to: partial, options: .withoutOverwriting)
+                }
                 let out = try FileHandle(forWritingTo: partial)
                 defer { try? out.close() }
                 var offset = Int64(try out.seekToEnd())
-                guard offset <= item.size else { throw Failure("Invalid partial download.") }
+                if offset > item.size {
+                    try out.truncate(atOffset: 0)
+                    try out.seek(toOffset: 0)
+                    offset = 0
+                }
                 while offset < item.size {
                     try Task.checkCancellation()
                     let started = DispatchTime.now().uptimeNanoseconds

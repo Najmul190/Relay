@@ -4,7 +4,7 @@
 
 - Run **Build and test Windows**. Verify the transfer self-test, including upload resume and download ranges beyond 4 GiB on a sparse fixture, recovery across receiver restarts, and recovery after cancellation partway through a request body. Check the transfer-window smoke test, packaging and signing preflight, in-place update and rollback, and the 32 MiB benchmark. Compare private memory and idle CPU on equivalent hardware and builds.
 - Run **Build iPhone packages** with simulator tests enabled. Verify the first-run screen and the real HTTPS round trip against the shared Relay server code on the hosted Mac. The test checks pairing, a mismatched certificate, and 64 MiB plus a short final chunk in each direction. It recreates the client after cancelling a partial download, drops an accepted upload chunk's response, a download range request and the final acknowledgement response, then verifies the saved files byte for byte. Download both the LiveContainer and SideStore artifacts from that run.
-- Check the automated storage-failure recovery tests. Windows should return an insufficient-storage response and retain accepted bytes. On iPhone, retrying the same file should reuse the upload after displaying how to free space.
+- Check the automated storage-failure recovery tests. Windows should return an insufficient-storage response and retain accepted bytes. On iPhone, retrying the same file should reuse the upload after displaying how to free space. A local iPhone download write error should direct the user to free space and check for deliveries again.
 - Use matching artifacts from the same candidate commit for physical testing.
 
 ## Existing installation on a Windows PC and iPhone
