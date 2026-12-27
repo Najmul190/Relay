@@ -1,157 +1,232 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
+using System.Drawing;
+using System.IO;
+using System.Threading;
+using System.Windows.Forms;
 using Microsoft.Win32;
-using QRCoder;
 using FormsApp = System.Windows.Forms.Application;
+using WpfApp = System.Windows.Application;
+
+static class WindowsIntegration
+{
+    public static void Enable()
+    {
+        var exe = "\"" + Environment.ProcessPath + "\"";
+        using var startup = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        startup.SetValue("Relay", exe + " --background");
+        using var folder = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Directory\shell\Send to iPhone via Relay\command");
+        folder.SetValue("", exe + " \"%1\"");
+        using var command = Registry.CurrentUser.CreateSubKey(@"Software\Classes\*\shell\Send to iPhone via Relay\command");
+        command.SetValue("", exe + " \"%1\"");
+    }
+
+    public static void Disable()
+    {
+        using var startup = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+        startup?.DeleteValue("Relay", false);
+        Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Directory\shell\Send to iPhone via Relay", false);
+        Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\Send to iPhone via Relay", false);
+    }
+}
+
+sealed class DarkTrayColorTable : ProfessionalColorTable
+{
+    public override Color MenuBorder => Color.FromArgb(42, 46, 49);
+    public override Color MenuItemBorder => Color.FromArgb(42, 46, 49);
+    public override Color MenuItemSelected => Color.FromArgb(30, 33, 35);
+    public override Color MenuItemSelectedGradientBegin => Color.FromArgb(30, 33, 35);
+    public override Color MenuItemSelectedGradientEnd => Color.FromArgb(30, 33, 35);
+    public override Color ToolStripDropDownBackground => Color.FromArgb(22, 24, 25);
+    public override Color ImageMarginGradientBegin => Color.FromArgb(22, 24, 25);
+    public override Color ImageMarginGradientMiddle => Color.FromArgb(22, 24, 25);
+    public override Color ImageMarginGradientEnd => Color.FromArgb(22, 24, 25);
+    public override Color SeparatorDark => Color.FromArgb(42, 46, 49);
+    public override Color SeparatorLight => Color.FromArgb(42, 46, 49);
+}
 
 static class Program
 {
+    const string WakeEventName = @"Local\RelayDesktopWake";
+
     [STAThread]
     static void Main(string[] args)
     {
-        if(args.Contains("--test")) { Tests.Run().GetAwaiter().GetResult(); return; }
+        if (args.Contains("--test")) { Tests.Run().GetAwaiter().GetResult(); return; }
         ApplicationConfiguration.Initialize();
         try { Start(args); }
-        catch(Exception e) { MessageBox.Show(e.Message,"Relay"); }
+        catch (Exception e) { System.Windows.Forms.MessageBox.Show(e.Message, "Relay"); }
     }
+
     static void Start(string[] args)
     {
-        var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Relay");
-        var inbox=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads","Relay");
-        var warm=args is ["--measure-transfer"];
-        var measure=warm || args is ["--measure-idle"];
-        var temp=measure ? Directory.CreateTempSubdirectory("RelayProbe") : null;
-        if(temp!=null) { root=temp.FullName; inbox=Path.Combine(root,"inbox"); }
-        var hub=new Hub(root,inbox);
-        if(!measure && args.Length>0 && args[0]!="--background")
+        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Relay");
+        var inbox = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Relay");
+        var warm = args is ["--measure-transfer"];
+        var measure = warm || args is ["--measure-idle"];
+        if (measure)
         {
-            foreach(var file in args) hub.Enqueue(file);
+            RunMeasure(warm);
             return;
         }
-        using var mutex=new Mutex(true,measure ? null : @"Local\RelayDesktop",out var first);
-        if(!first) {MessageBox.Show("Relay is running. Open its icon in the system tray.");return;}
-        using var receiver=new Receiver(hub,measure,ex=>MessageBox.Show(ex.Message,"Relay failed to start"));
-        using var tray=new NotifyIcon {Icon=Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Text="Relay",Visible=true};
-        var menu=tray.ContextMenuStrip=new ContextMenuStrip();
-        var ui=SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
-        if(!measure) hub.Received+=name=>ui.Post(_=>tray.ShowBalloonTip(2500,"Saved to Downloads • Relay",name,ToolTipIcon.Info),null);
-        tray.BalloonTipClicked+=(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true});
-        var status=menu.Items.Add("Relay");
-        status.Enabled=false;
-        menu.Opening+=(_,_)=>status.Text=hub.Paired ? $"iPhone paired · {hub.Pending()} pending" : "Ready to pair";
-        menu.Items.Add(new ToolStripSeparator());
-        void Pair()
+
+        var hub = new Hub(root, inbox);
+        if (args.Length > 0 && args[0] != "--background")
         {
-            if(hub.Paired) {MessageBox.Show("Your iPhone is paired. Use Forget iPhone to replace it.");return;}
-            using var window=new Form {Text="Pair iPhone · Relay",ClientSize=new Size(400,470),StartPosition=FormStartPosition.CenterScreen};
-            var addresses=new ComboBox {Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};
-            var picture=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom};
-            var label=new Label {Text="Choose your local Wi-Fi or Ethernet address.\nScan in Relay on iPhone within 3 minutes.",Height=55,Dock=DockStyle.Bottom,TextAlign=ContentAlignment.MiddleCenter};
-            window.Controls.AddRange([picture,addresses,label]);
-            addresses.SelectedIndexChanged+=(_,_)=>{
-                var json=hub.Invite((string)addresses.SelectedItem!);
-                using var data=QRCodeGenerator.GenerateQrCode(json,QRCodeGenerator.ECCLevel.M);
-                using var code=new PngByteQRCode(data);
-                using var stream=new MemoryStream(code.GetGraphic(8));
-                using var bitmap=Image.FromStream(stream);
-                picture.Image?.Dispose();
-                picture.Image=new Bitmap(bitmap);
-            };
-            foreach(var ip in Dns.GetHostAddresses(Dns.GetHostName()).Where(ip=>ip.AddressFamily==AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip)))
-                addresses.Items.Add(ip.ToString());
-            if(addresses.Items.Count==0) {MessageBox.Show("Connect to a local network first.");return;}
-            addresses.SelectedIndex=0;
-            using var timer=new System.Windows.Forms.Timer {Interval=500};
-            timer.Tick+=(_,_)=>{if(hub.Paired) window.Close();};
-            timer.Start();
-            window.ShowDialog();
-            hub.Cancel();
-            picture.Image?.Dispose();
+            foreach (var file in args) hub.Enqueue(file);
+            return;
         }
-        void Attempt(Action action)
+
+        using var mutex = new Mutex(true, @"Local\RelayDesktop", out var first);
+        if (!first)
         {
-            try {action();} catch(Exception ex){MessageBox.Show(ex.Message,"Relay");}
-        }
-        menu.Items.Add("Pair iPhone…",null,(_,_)=>Pair());
-        menu.Items.Add("Open received files",null,(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true}));
-        menu.Items.Add("Send files…",null,async (_,_)=>{
-            using var dialog=new OpenFileDialog {Multiselect=true};
-            if(dialog.ShowDialog()==DialogResult.OK)
-                await Task.Run(()=>Attempt(()=>{foreach(var path in dialog.FileNames) hub.Enqueue(path);}));
-        });
-        menu.Items.Add("Send folder as ZIP…",null,async (_,_)=>{
-            using var dialog=new FolderBrowserDialog();
-            if(dialog.ShowDialog()==DialogResult.OK)
-            {
-                var source=dialog.SelectedPath;
-                await Task.Run(()=>Attempt(()=>hub.Enqueue(source)));
-            }
-        });
-        menu.Items.Add("Copy latest received text",null,(_,_)=>Attempt(()=>{
-            var file=new DirectoryInfo(inbox).GetFiles("*.txt").OrderByDescending(f=>f.LastWriteTimeUtc).FirstOrDefault();
-            if(file==null || file.Length>1024*1024) throw new Exception("No recent text file under 1 MB.");
-            Clipboard.SetText(File.ReadAllText(file.FullName));
-        }));
-        menu.Items.Add("Send clipboard text",null,(_,_)=>Attempt(()=>{
-            if(!Clipboard.ContainsText()) throw new Exception("Copy text or a link first.");
-            var tempText=Directory.CreateTempSubdirectory("RelayText");
-            var path=Path.Combine(tempText.FullName,"Clipboard.txt");
             try
             {
-                File.WriteAllText(path,Clipboard.GetText());
-                hub.Enqueue(path,"text");
+                using var wake = EventWaitHandle.OpenExisting(WakeEventName);
+                wake.Set();
             }
-            finally { tempText.Delete(true); }
-        }));
-        menu.Items.Add("Enable sign-in startup and Explorer menu",null,(_,_)=>Attempt(()=>{
-            var exe="\""+Environment.ProcessPath+"\"";
-            using var startup=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-            startup.SetValue("Relay",exe+" --background");
-            using var folder=Registry.CurrentUser.CreateSubKey(@"Software\Classes\Directory\shell\Send to iPhone via Relay\command");
-            folder.SetValue("",exe+" \"%1\"");
-            using var command=Registry.CurrentUser.CreateSubKey(@"Software\Classes\*\shell\Send to iPhone via Relay\command");
-            command.SetValue("",exe+" \"%1\"");
-            MessageBox.Show("Enabled. In Windows 11, use Show more options when right-clicking a file.");
-        }));
-        menu.Items.Add("Disable startup and Explorer menu",null,(_,_)=>Attempt(()=>{
-            using var startup=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true);
-            startup?.DeleteValue("Relay",false);
-            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Directory\shell\Send to iPhone via Relay",false);
-            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\Send to iPhone via Relay",false);
-        }));
-        menu.Items.Add("Forget iPhone",null,(_,_)=>{
-            if(MessageBox.Show("Revoke this iPhone? Pending files will no longer be available.","Relay",MessageBoxButtons.YesNo)==DialogResult.Yes) hub.Forget();
-        });
-        menu.Items.Add("Quit",null,(_,_)=>FormsApp.Exit());
-        tray.DoubleClick+=(_,_)=>Pair();
-        if(!hub.Paired && args.Length==0) Pair();
-        using var probe=new System.Windows.Forms.Timer {Interval=4000};
-        if(measure)
-        {
-            var process=Process.GetCurrentProcess();
-            if(warm)
+            catch
             {
-                var info=Path.Combine(Path.GetTempPath(),$"Relay-{process.Id}.json");
-                var invite=System.Text.Json.JsonDocument.Parse(hub.Invite("127.0.0.1")).RootElement;
-                File.WriteAllText(info+".tmp",System.Text.Json.JsonSerializer.Serialize(new {invite,port=receiver.Endpoint.Port,inbox}));
-                File.Move(info+".tmp",info,true);
-                probe.Interval=9000;
+                System.Windows.Forms.MessageBox.Show("Relay is running. Open its icon in the system tray.", "Relay");
             }
-            TimeSpan? start=null;
-            probe.Tick+=(_,_)=>{
-                process.Refresh();
-                if(start==null) { start=process.TotalProcessorTime; probe.Interval=10000; return; }
-                var cpu=(process.TotalProcessorTime-start.Value).TotalMilliseconds;
-                File.WriteAllText(Path.Combine(Path.GetTempPath(),$"Relay-{process.Id}.txt"),
-                    $"private {process.PrivateMemorySize64/1048576.0:F1} MiB, working set {process.WorkingSet64/1048576.0:F1} MiB, CPU {cpu:F1} ms/10s, threads {process.Threads.Count}");
-                FormsApp.Exit();
-            };
-            probe.Start();
+            return;
         }
-        FormsApp.Run();
-        tray.Visible=false;
+
+        using var wakeSignal = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+        using var receiver = new Receiver(hub, false, ex => System.Windows.Forms.MessageBox.Show(ex.Message, "Relay failed to start"));
+
+        var wpfApp = new WpfApp { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+        RelayWindow? window = null;
+
+        void Quit()
+        {
+            wpfApp.Dispatcher.Invoke(() =>
+            {
+                window?.PrepareForShutdown();
+                window?.Close();
+                wpfApp.Shutdown();
+            });
+        }
+
+        void OpenWindow()
+        {
+            wpfApp.Dispatcher.BeginInvoke(() =>
+            {
+                window ??= new RelayWindow(hub, Quit);
+                window.ShowAndFocus();
+            });
+        }
+
+        using var tray = new NotifyIcon
+        {
+            Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
+            Text = "Relay",
+            Visible = true
+        };
+        var menu = new ContextMenuStrip
+        {
+            Renderer = new ToolStripProfessionalRenderer(new DarkTrayColorTable()),
+            BackColor = Color.FromArgb(22, 24, 25),
+            ForeColor = Color.FromArgb(242, 244, 243),
+            ShowImageMargin = false
+        };
+        tray.ContextMenuStrip = menu;
+
+        hub.Received += name => wpfApp.Dispatcher.BeginInvoke(() =>
+            tray.ShowBalloonTip(2500, "Saved to Downloads · Relay", name, ToolTipIcon.Info));
+        tray.BalloonTipClicked += (_, _) => Process.Start(new ProcessStartInfo(inbox) { UseShellExecute = true });
+
+        var status = menu.Items.Add("Relay");
+        status.Enabled = false;
+        status.ForeColor = Color.FromArgb(161, 168, 165);
+        menu.Opening += (_, _) =>
+        {
+            status.Text = hub.Paired ? $"iPhone paired · {hub.Pending()} pending" : "Ready to pair";
+        };
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Open Relay", null, (_, _) => OpenWindow());
+        menu.Items.Add("Open received files", null, (_, _) => Process.Start(new ProcessStartInfo(inbox) { UseShellExecute = true }));
+        menu.Items.Add("Send files…", null, async (_, _) =>
+        {
+            using var dialog = new System.Windows.Forms.OpenFileDialog { Multiselect = true };
+            if (dialog.ShowDialog() == DialogResult.OK)
+                await Task.Run(() =>
+                {
+                    try { foreach (var path in dialog.FileNames) hub.Enqueue(path); }
+                    catch (Exception ex) { System.Windows.Forms.MessageBox.Show(ex.Message, "Relay"); }
+                });
+        });
+        menu.Items.Add("Send clipboard text", null, (_, _) =>
+        {
+            try
+            {
+                if (!System.Windows.Forms.Clipboard.ContainsText()) throw new Exception("Copy text or a link first.");
+                var tempText = Directory.CreateTempSubdirectory("RelayText");
+                var path = Path.Combine(tempText.FullName, "Clipboard.txt");
+                try
+                {
+                    File.WriteAllText(path, System.Windows.Forms.Clipboard.GetText());
+                    hub.Enqueue(path, "text");
+                }
+                finally { tempText.Delete(true); }
+            }
+            catch (Exception ex) { System.Windows.Forms.MessageBox.Show(ex.Message, "Relay"); }
+        });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Quit", null, (_, _) => Quit());
+
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
+        tray.DoubleClick += (_, _) => OpenWindow();
+
+        var stopWake = new CancellationTokenSource();
+        new Thread(() =>
+        {
+            var handles = new WaitHandle[] { wakeSignal, stopWake.Token.WaitHandle };
+            while (WaitHandle.WaitAny(handles) == 0) OpenWindow();
+        }) { IsBackground = true, Name = "Relay wake listener" }.Start();
+
+        if (args.Length == 0)
+        {
+            wpfApp.Startup += (_, _) => OpenWindow();
+        }
+
+        wpfApp.Run();
+        stopWake.Cancel();
+        tray.Visible = false;
         receiver.Dispose();
-        temp?.Delete(true);
+    }
+
+    static void RunMeasure(bool warm)
+    {
+        var temp = Directory.CreateTempSubdirectory("RelayProbe");
+        var root = temp.FullName;
+        var inbox = Path.Combine(root, "inbox");
+        var hub = new Hub(root, inbox);
+        using var receiver = new Receiver(hub, true, ex => System.Windows.Forms.MessageBox.Show(ex.Message, "Relay failed to start"));
+        using var tray = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!), Text = "Relay", Visible = true };
+        using var probe = new System.Windows.Forms.Timer { Interval = 4000 };
+        var process = Process.GetCurrentProcess();
+        if (warm)
+        {
+            var info = Path.Combine(Path.GetTempPath(), $"Relay-{process.Id}.json");
+            var invite = System.Text.Json.JsonDocument.Parse(hub.Invite("127.0.0.1")).RootElement;
+            File.WriteAllText(info + ".tmp", System.Text.Json.JsonSerializer.Serialize(new { invite, port = receiver.Endpoint.Port, inbox }));
+            File.Move(info + ".tmp", info, true);
+            probe.Interval = 9000;
+        }
+        TimeSpan? start = null;
+        probe.Tick += (_, _) =>
+        {
+            process.Refresh();
+            if (start == null) { start = process.TotalProcessorTime; probe.Interval = 10000; return; }
+            var cpu = (process.TotalProcessorTime - start.Value).TotalMilliseconds;
+            File.WriteAllText(Path.Combine(Path.GetTempPath(), $"Relay-{process.Id}.txt"),
+                $"private {process.PrivateMemorySize64 / 1048576.0:F1} MiB, working set {process.WorkingSet64 / 1048576.0:F1} MiB, CPU {cpu:F1} ms/10s, threads {process.Threads.Count}");
+            FormsApp.Exit();
+        };
+        probe.Start();
+        FormsApp.Run();
+        tray.Visible = false;
+        receiver.Dispose();
+        temp.Delete(true);
     }
 }

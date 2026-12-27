@@ -4,155 +4,791 @@ import Vision
 import UniformTypeIdentifiers
 
 @main struct RelayApp: App {
-    var body: some Scene { WindowGroup { Home() } }
+    var body: some Scene {
+        WindowGroup {
+            Home()
+                .preferredColorScheme(.dark)
+        }
+    }
+}
+
+struct ReceivedFile: Identifiable, Hashable {
+    let url: URL
+    let name: String
+    let size: Int64
+    let date: Date
+    var id: URL { url }
+    var isText: Bool { url.pathExtension.lowercased() == "txt" }
 }
 
 struct Home: View {
     @Environment(\.scenePhase) var phase
     @State private var host = (try? Peer.load().host) ?? ""
     @State private var scanning = false
+    @State private var showingSettings = false
     enum Picker: String, Identifiable {
         case files, photos
         var id: String { rawValue }
     }
     @State private var picker: Picker?
     @State private var busy = false
-    @State private var message = ""
-    @State private var files: [URL] = []
-    var docs: URL { FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0] }
+    @State private var progressFraction: Double? = nil
+    @State private var statusText = ""
+    @State private var isError = false
+    @State private var files: [ReceivedFile] = []
+
+    var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    var isPaired: Bool { !host.isEmpty }
+
     func refresh() {
-        files = ((try? FileManager.default.contentsOfDirectory(at:docs,includingPropertiesForKeys:[.creationDateKey],options:.skipsHiddenFiles)) ?? [])
-            .sorted { a,b in
-                ((try? a.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast) >
-                ((try? b.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast)
-            }
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: docs,
+            includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
+            options: .skipsHiddenFiles
+        )) ?? []
+        files = urls.compactMap { url in
+            let values = try? url.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+            return ReceivedFile(
+                url: url,
+                name: url.lastPathComponent,
+                size: Int64(values?.fileSize ?? 0),
+                date: values?.creationDate ?? .distantPast
+            )
+        }.sorted { $0.date > $1.date }
     }
+
     func run(_ action: @escaping () async throws -> String) {
         guard !busy else { return }
-        busy = true; message = "Connecting…"
+        busy = true
+        isError = false
+        progressFraction = nil
+        statusText = "Connecting…"
         Task { @MainActor in
-            defer { busy = false; refresh() }
-            do { message = try await action() } catch { message = error.localizedDescription }
+            defer {
+                busy = false
+                progressFraction = nil
+                refresh()
+            }
+            do {
+                statusText = try await action()
+                isError = false
+            } catch {
+                statusText = error.localizedDescription
+                isError = true
+            }
         }
     }
-    func progress(_ value: String) { Task { @MainActor in message = value } }
+
+    func updateProgress(_ label: String, _ fraction: Double?) {
+        Task { @MainActor in
+            statusText = label
+            progressFraction = fraction
+        }
+    }
+
     func sendFiles(_ urls: [URL]) {
         picker = nil
         guard !urls.isEmpty else { return }
         run {
             let client = try Transfer(Peer.load())
             for (index, url) in urls.enumerated() {
-                message = "Preparing file \(index + 1) of \(urls.count)…"
+                updateProgress("Preparing file \(index + 1) of \(urls.count)…", nil)
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw Failure("Select a file. For folders, use Compress in Files first.")
                 }
-                try await client.send(url, progress: progress)
+                try await client.send(url, progress: updateProgress)
             }
-            return "Sent \(urls.count) to PC"
+            return urls.count == 1 ? "Sent \(urls[0].lastPathComponent) to PC." : "Sent \(urls.count) files to PC."
         }
     }
+
     func sendMedia(_ providers: [NSItemProvider]) {
         picker = nil
         guard !providers.isEmpty else { return }
         run {
             let client = try Transfer(Peer.load())
             for (index, provider) in providers.enumerated() {
-                message = "Importing \(index + 1) of \(providers.count) from Photos…"
+                updateProgress("Importing \(index + 1) of \(providers.count) from Photos…", nil)
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: dir) }
                 let file = try await stageMedia(provider, in: dir)
-                try await client.send(file, progress: progress)
+                try await client.send(file, progress: updateProgress)
             }
-            return "Sent \(providers.count) to PC"
+            return providers.count == 1 ? "Sent 1 item to PC." : "Sent \(providers.count) items to PC."
         }
     }
-    func collect() {
+
+    func sendClipboard() {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            statusText = "Copy text or a link first."
+            isError = true
+            return
+        }
+        run {
+            let client = try Transfer(Peer.load())
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let file = dir.appendingPathComponent("Clipboard.txt")
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            try await client.send(file, progress: updateProgress)
+            return "Sent clipboard text to PC."
+        }
+    }
+
+    func collect(silentIfEmpty: Bool = false) {
         guard picker == nil && !scanning && !busy else { return }
         refresh()
-        guard !host.isEmpty else { return }
+        guard isPaired else { return }
         run {
-            let n = try await Transfer(Peer.load()).collect(progress:progress)
-            if Peer.localOnly && n > 0 { return "Saved \(n) in Relay. Tap a received file to export it." }
-            return n == 0 ? "Up to date" : "Saved \(n) to Files → On My iPhone → Relay"
+            let n = try await Transfer(Peer.load()).collect(progress: updateProgress)
+            if n == 0 { return silentIfEmpty ? "" : "Up to date. No new files waiting on PC." }
+            if Peer.localOnly { return "Saved \(n) in Relay. Tap share on a file to export it." }
+            return "Saved \(n) to Files → On My iPhone → Relay."
         }
     }
+
+    func deleteFile(_ file: ReceivedFile) {
+        do {
+            try FileManager.default.removeItem(at: file.url)
+            refresh()
+        } catch {
+            statusText = error.localizedDescription
+            isError = true
+        }
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    if host.isEmpty {
-                        if Peer.localOnly {
-                            Text("Allow LiveContainer under Settings → Privacy & Security → Local Network.").font(.footnote)
-                        }
-                        Text("Open Pair iPhone in the Windows tray, then scan the code on your PC.")
-                        Button("Scan pairing code",systemImage:"qrcode.viewfinder") {
-                            if DataScannerViewController.isSupported && DataScannerViewController.isAvailable { scanning = true }
-                            else { message = "Camera scanning requires A12 or newer and camera access." }
-                        }
-                    } else {
-                        Label(host,systemImage:"desktopcomputer")
-                        Button("Send files",systemImage:"arrow.up.doc") { picker = .files }
-                        Button("Send photos or videos",systemImage:"photo.on.rectangle") { picker = .photos }
-                        Button("Check for deliveries",systemImage:"arrow.down.circle") { collect() }
+        ZStack {
+            RelayTheme.canvas.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    headerView
+
+                    if busy || !statusText.isEmpty {
+                        statusBanner
                     }
-                } footer: { HStack { if busy { ProgressView() }; Text(message) } }
-                if !files.isEmpty {
-                    Section("Received") {
-                        ForEach(files,id:\.self) { file in
-                            HStack {
-                                ShareLink(item:file) { Text(file.lastPathComponent) }
-                                Spacer()
-                                if file.pathExtension.lowercased()=="txt" {
-                                    Button("Copy") {
-                                        do { UIPasteboard.general.string = try String(contentsOf:file,encoding:.utf8); message = "Copied" }
-                                        catch { message = error.localizedDescription }
-                                    }.buttonStyle(.borderless)
-                                }
-                            }
-                        }
+
+                    if !isPaired {
+                        pairingCard
+                    } else {
+                        sendCard
+                        receivedSection
                     }
                 }
-                if !host.isEmpty {
-                    Section("Connection") {
-                        TextField("PC IPv4 address",text:$host).keyboardType(.decimalPad)
-                        Button("Save address") {
-                            do {
-                                var peer = try Peer.load()
-                                peer.host = host
-                                _ = try Transfer(peer)
-                                try peer.save()
-                                collect()
-                            } catch { message = error.localizedDescription }
-                        }
-                        Button("Remove PC from this phone",role:.destructive) {
-                            do {
-                                try FileManager.default.removeItem(at:Peer.storage())
-                                host = ""; message = "Choose Forget iPhone on Windows before pairing again."
-                            } catch { message = error.localizedDescription }
-                        }
-                    }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .refreshable {
+                if isPaired && !busy {
+                    collect()
                 }
             }
-            .navigationTitle(Peer.localOnly ? "Relay · Local" : "Relay")
-            .disabled(busy)
-            .onAppear { collect() }
-            .onChange(of:phase) { _,state in if state == .active { collect() } }
-            .sheet(isPresented:$scanning) {
-                Scanner { json in
+        }
+        .onAppear {
+            refresh()
+            if isPaired { collect(silentIfEmpty: true) }
+        }
+        .onChange(of: phase) { _, state in
+            if state == .active {
+                refresh()
+                if isPaired { collect(silentIfEmpty: true) }
+            }
+        }
+        .sheet(isPresented: $scanning) {
+            ScannerSheet(
+                onFound: { json in
                     scanning = false
                     run {
                         try await Transfer.pair(json)
                         host = try Peer.load().host
-                        return "Paired"
+                        return "Paired with \(host)."
                     }
+                },
+                onCancel: { scanning = false }
+            )
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showingSettings) {
+            SettingsSheet(
+                host: $host,
+                onSaved: {
+                    showingSettings = false
+                    collect()
+                },
+                onRemoved: {
+                    showingSettings = false
+                    statusText = "Choose Forget iPhone on Windows before pairing again."
+                    isError = false
+                }
+            )
+            .preferredColorScheme(.dark)
+        }
+        .sheet(item: $picker) { selection in
+            switch selection {
+            case .files: FilePicker(finish: sendFiles)
+            case .photos: MediaPicker(finish: sendMedia)
+            }
+        }
+    }
+
+    private var headerView: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(Peer.localOnly ? "Relay · Local" : "Relay")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(RelayTheme.primaryText)
+
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(isPaired ? RelayTheme.accentSignal : RelayTheme.controlBorder)
+                        .frame(width: 7, height: 7)
+                    Text(isPaired ? host : "Not paired")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(RelayTheme.secondaryText)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(RelayTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(RelayTheme.hairline, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+
+            Spacer()
+
+            if isPaired {
+                Button {
+                    showingSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(RelayTheme.secondaryText)
+                        .frame(width: 44, height: 44)
+                        .background(RelayTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(RelayTheme.hairline, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .accessibilityLabel("Connection settings")
+                .disabled(busy)
+            }
+        }
+    }
+
+    private var statusBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                if busy {
+                    ProgressView()
+                        .tint(RelayTheme.accentSignal)
+                        .scaleEffect(0.85)
+                } else if isError {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(RelayTheme.destructive)
+                } else {
+                    Image(systemName: "checkmark.circle")
+                        .foregroundStyle(RelayTheme.accentSignal)
+                }
+
+                Text(statusText)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(isError ? RelayTheme.destructive : RelayTheme.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Spacer(minLength: 4)
+
+                if !busy {
+                    Button {
+                        statusText = ""
+                        isError = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(RelayTheme.secondaryText)
+                            .frame(width: 32, height: 32)
+                    }
+                    .accessibilityLabel("Dismiss status")
                 }
             }
-            .sheet(item: $picker) { selection in
-                switch selection {
-                case .files: FilePicker(finish: sendFiles)
-                case .photos: MediaPicker(finish: sendMedia)
+
+            if busy, let fraction = progressFraction {
+                ProgressView(value: fraction)
+                    .tint(RelayTheme.accentSignal)
+            }
+        }
+        .padding(14)
+        .background(isError ? RelayTheme.destructiveBg : RelayTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(isError ? RelayTheme.destructiveBorder : RelayTheme.hairline, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var pairingCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Pair with your PC")
+                    .font(.headline)
+                    .foregroundStyle(RelayTheme.primaryText)
+                Text("Open Relay on Windows to display your pairing code, then scan it here.")
+                    .font(.subheadline)
+                    .foregroundStyle(RelayTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if Peer.localOnly {
+                Text("Allow Local Network for LiveContainer under iOS Settings → Privacy & Security → Local Network.")
+                    .font(.footnote)
+                    .foregroundStyle(RelayTheme.mutedText)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RelayTheme.canvas)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(RelayTheme.hairline, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            Button {
+                if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
+                    scanning = true
+                } else {
+                    statusText = "Camera scanning requires an iPhone with A12 or newer and camera access."
+                    isError = true
                 }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "qrcode.viewfinder")
+                    Text("Scan pairing code")
+                }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(RelayTheme.accent)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .disabled(busy)
+        }
+        .padding(18)
+        .background(RelayTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(RelayTheme.hairline, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var sendCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Send to PC")
+                .font(.headline)
+                .foregroundStyle(RelayTheme.primaryText)
+
+            Button {
+                picker = .files
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.doc")
+                    Text("Send files")
+                }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(RelayTheme.accent)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .disabled(busy)
+            .opacity(busy ? 0.5 : 1)
+
+            HStack(spacing: 10) {
+                Button {
+                    picker = .photos
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "photo.on.rectangle")
+                        Text("Photos")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(RelayTheme.primaryText)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(RelayTheme.elevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(busy)
+                .opacity(busy ? 0.5 : 1)
+
+                Button {
+                    sendClipboard()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.on.clipboard")
+                        Text("Clipboard")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(RelayTheme.primaryText)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(RelayTheme.elevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(busy)
+                .opacity(busy ? 0.5 : 1)
+            }
+        }
+        .padding(18)
+        .background(RelayTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(RelayTheme.hairline, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var receivedSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(files.isEmpty ? "Received" : "Received (\(files.count))")
+                    .font(.headline)
+                    .foregroundStyle(RelayTheme.primaryText)
+                Spacer()
+                Button {
+                    collect()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down.circle")
+                        Text("Check now")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(RelayTheme.accentSignal)
+                    .frame(minHeight: 44)
+                }
+                .disabled(busy)
+            }
+
+            if files.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No files received yet")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(RelayTheme.primaryText)
+                    Text("Queue files or clipboard text in Relay on your PC, then pull down or tap Check now.")
+                        .font(.footnote)
+                        .foregroundStyle(RelayTheme.mutedText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(RelayTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(RelayTheme.hairline, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+                        receivedRow(file)
+                        if index < files.count - 1 {
+                            Rectangle()
+                                .fill(RelayTheme.hairline)
+                                .frame(height: 1)
+                                .padding(.leading, 16)
+                        }
+                    }
+                }
+                .background(RelayTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(RelayTheme.hairline, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+        }
+    }
+
+    private func receivedRow(_ file: ReceivedFile) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: iconName(for: file.url))
+                .font(.system(size: 16))
+                .foregroundStyle(RelayTheme.secondaryText)
+                .frame(width: 24)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(file.name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(RelayTheme.primaryText)
+                    .lineLimit(1)
+                Text("\(formatBytes(file.size)) · \(file.date.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(RelayTheme.mutedText)
+            }
+
+            Spacer(minLength: 4)
+
+            if file.isText {
+                Button {
+                    do {
+                        UIPasteboard.general.string = try String(contentsOf: file.url, encoding: .utf8)
+                        statusText = "Copied \(file.name) to clipboard."
+                        isError = false
+                    } catch {
+                        statusText = error.localizedDescription
+                        isError = true
+                    }
+                } label: {
+                    Text("Copy")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(RelayTheme.primaryText)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 36)
+                        .background(RelayTheme.elevated)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(RelayTheme.hairline, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+            ShareLink(item: file.url) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(RelayTheme.secondaryText)
+                    .frame(width: 40, height: 40)
+            }
+            .accessibilityLabel("Export \(file.name)")
+
+            Button {
+                deleteFile(file)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(RelayTheme.mutedText)
+                    .frame(width: 38, height: 40)
+            }
+            .accessibilityLabel("Delete \(file.name)")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func iconName(for url: URL) -> String {
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "heic", "webp", "gif": return "photo"
+        case "mp4", "mov", "m4v": return "film"
+        case "txt", "md", "json", "log": return "doc.text"
+        case "zip", "tar", "gz": return "archivebox"
+        default: return "doc"
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+struct SettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var host: String
+    let onSaved: () -> Void
+    let onRemoved: () -> Void
+
+    @State private var draftHost: String = ""
+    @State private var errorMessage: String = ""
+    @State private var confirmingRemove = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                RelayTheme.canvas.ignoresSafeArea()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if !errorMessage.isEmpty {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(RelayTheme.destructive)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RelayTheme.destructiveBg)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(RelayTheme.destructiveBorder, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("PC IPv4 address")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RelayTheme.primaryText)
+
+                            TextField("192.168.1.10", text: $draftHost)
+                                .keyboardType(.decimalPad)
+                                .font(.body.monospaced())
+                                .foregroundStyle(RelayTheme.primaryText)
+                                .padding(12)
+                                .background(RelayTheme.canvas)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                            Text("Update this if your PC gets a new local IP address. Its saved certificate must still match.")
+                                .font(.footnote)
+                                .foregroundStyle(RelayTheme.mutedText)
+
+                            Button {
+                                do {
+                                    var peer = try Peer.load()
+                                    peer.host = draftHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    _ = try Transfer(peer)
+                                    try peer.save()
+                                    host = peer.host
+                                    onSaved()
+                                } catch {
+                                    errorMessage = error.localizedDescription
+                                }
+                            } label: {
+                                Text("Save and check connection")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .background(RelayTheme.accent)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                        .padding(16)
+                        .background(RelayTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(RelayTheme.hairline, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Paired PC")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RelayTheme.primaryText)
+                            Text("Removing this PC clears its saved key from your iPhone. Also choose Forget iPhone on Windows before pairing again.")
+                                .font(.footnote)
+                                .foregroundStyle(RelayTheme.mutedText)
+                            Button {
+                                confirmingRemove = true
+                            } label: {
+                                Text("Remove PC from this phone")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(RelayTheme.destructive)
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .background(RelayTheme.destructiveBg)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(RelayTheme.destructiveBorder, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                        .padding(16)
+                        .background(RelayTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(RelayTheme.hairline, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .padding(18)
+                }
+            }
+            .navigationTitle("Connection")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .foregroundStyle(RelayTheme.primaryText)
+                }
+            }
+            .onAppear { draftHost = host }
+            .confirmationDialog(
+                "Remove this PC from Relay?",
+                isPresented: $confirmingRemove,
+                titleVisibility: .visible
+            ) {
+                Button("Remove PC", role: .destructive) {
+                    do {
+                        try FileManager.default.removeItem(at: Peer.storage())
+                        host = ""
+                        onRemoved()
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+    }
+}
+
+struct ScannerSheet: View {
+    let onFound: (String) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            Scanner(found: onFound)
+                .ignoresSafeArea()
+
+            VStack {
+                HStack {
+                    Text("Scan pairing code")
+                        .font(.headline)
+                        .foregroundStyle(RelayTheme.primaryText)
+                    Spacer()
+                    Button("Cancel", action: onCancel)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(RelayTheme.primaryText)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 40)
+                        .background(RelayTheme.surface.opacity(0.92))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(RelayTheme.hairline, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+
+                Spacer()
+
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(RelayTheme.accentSignal, lineWidth: 2)
+                    .frame(width: 240, height: 240)
+
+                Spacer()
+
+                Text("Point your camera at the QR code in Relay on Windows.")
+                    .font(.footnote)
+                    .foregroundStyle(RelayTheme.primaryText)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(RelayTheme.surface.opacity(0.92))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .padding(.bottom, 32)
             }
         }
     }
@@ -167,17 +803,19 @@ struct Scanner: UIViewControllerRepresentable {
         func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
             for case .barcode(let code) in items {
                 if !finished, let value = code.payloadStringValue, value.contains("\"ticket\"") {
-                    finished = true; scanner.stopScanning(); found(value)
+                    finished = true
+                    scanner.stopScanning()
+                    found(value)
                 }
             }
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator(found) }
-    func makeUIViewController(context:Context) -> DataScannerViewController {
-        let scanner = DataScannerViewController(recognizedDataTypes:[.barcode(symbologies:[.qr])],isHighlightingEnabled:true)
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], isHighlightingEnabled: true)
         scanner.delegate = context.coordinator
         Task { @MainActor in try? scanner.startScanning() }
         return scanner
     }
-    func updateUIViewController(_ controller:DataScannerViewController,context:Context) {}
+    func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
 }

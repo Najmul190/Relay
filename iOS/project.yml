@@ -5,8 +5,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "3"
     TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGN_ENTITLEMENTS: Shared/Relay.entitlements
 schemes:
@@ -18,7 +18,7 @@ targets:
   Relay:
     type: application
     platform: iOS
-    sources: [App, Shared/Transfer.swift]
+    sources: [App, Shared/Transfer.swift, Shared/Theme.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile
@@ -41,7 +41,7 @@ targets:
   Send:
     type: app-extension
     platform: iOS
-    sources: [Share, Shared/Transfer.swift]
+    sources: [Share, Shared/Transfer.swift, Shared/Theme.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile.send

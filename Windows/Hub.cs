@@ -1,3 +1,4 @@
+using System.IO;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -11,6 +12,7 @@ class Hub
     public readonly string Root, Inbox, Queue;
     readonly string trust;
     public event Action<string>? Received;
+    public event Action? StateChanged;
     readonly object gate = new();
     readonly SemaphoreSlim writer = new(1);
     readonly Lazy<X509Certificate2> identity;
@@ -50,11 +52,46 @@ class Hub
     public void Forget()
     {
         lock(gate) { ticket=null; File.Delete(trust); }
+        StateChanged?.Invoke();
     }
     public static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
     public int Pending()
     {
         lock(gate) return Paired ? Directory.EnumerateFiles(Queue,"*."+File.ReadAllText(trust)+".json").Count() : 0;
+    }
+    public Item[] ListPending()
+    {
+        string owner;
+        lock(gate)
+        {
+            if (!Paired) return [];
+            owner = File.ReadAllText(trust);
+        }
+        return Directory.EnumerateFiles(Queue, "*." + owner + ".json")
+            .OrderByDescending(File.GetCreationTimeUtc)
+            .Select(f => { try { return JsonSerializer.Deserialize<Item>(File.ReadAllText(f)); } catch { return null; } })
+            .Where(item => item != null)
+            .Cast<Item>()
+            .ToArray();
+    }
+    public bool RemovePending(Guid id)
+    {
+        bool removed = false;
+        lock(gate)
+        {
+            if (!Paired) return false;
+            var owner = File.ReadAllText(trust);
+            var path = Path.Combine(Queue, id.ToString());
+            var meta = path + "." + owner + ".json";
+            if (File.Exists(meta))
+            {
+                File.Delete(meta);
+                if (File.Exists(path)) File.Delete(path);
+                removed = true;
+            }
+        }
+        if (removed) StateChanged?.Invoke();
+        return removed;
     }
     public void Enqueue(string source, string kind="file")
     {
@@ -90,6 +127,7 @@ class Hub
                 if(!Paired || File.ReadAllText(trust)!=owner) throw new InvalidOperationException("The paired device changed.");
                 File.Move(dst+".tmp",dst+"."+owner+".json");
             }
+            StateChanged?.Invoke();
         }
         catch
         {
@@ -162,8 +200,9 @@ class Hub
                    !Regex.IsMatch(key,@"\A[0-9A-Fa-f]{64}\z")) return Results.Unauthorized();
                 File.WriteAllText(trust,Digest(key));
                 ticket=null;
-                return Results.Ok();
             }
+            StateChanged?.Invoke();
+            return Results.Ok();
         });
         app.MapGet("/queue",(HttpContext c) => Directory.GetFiles(Queue,"*."+c.Items["owner"]+".json")
             .Select(f=>JsonSerializer.Deserialize<Item>(File.ReadAllText(f))).ToArray());
@@ -175,7 +214,7 @@ class Hub
         app.MapDelete("/queue/{id:guid}",(Guid id,HttpContext c) => {
             var path=Path.Combine(Queue,id.ToString());
             var meta=path+"."+c.Items["owner"]+".json";
-            if(File.Exists(meta)) {File.Delete(meta);File.Delete(path);}
+            if(File.Exists(meta)) {File.Delete(meta);File.Delete(path);StateChanged?.Invoke();}
             return Results.Ok();
         });
         app.MapGet("/upload/{id:guid}",(Guid id,HttpContext c) => {

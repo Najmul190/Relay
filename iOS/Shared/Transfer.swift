@@ -131,11 +131,12 @@ final class Transfer {
         return data
     }
 
-    func send(_ file: URL, progress: @escaping (String) -> Void) async throws {
+    func send(_ file: URL, progress: @escaping (String, Double?) -> Void) async throws {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let size = Int64(try handle.seekToEnd())
         let name = file.lastPathComponent
+        progress("Preparing \(name)…", nil)
         // Include the entire content so a changed file never resumes an unrelated upload.
         try handle.seek(toOffset: 0)
         var hash = SHA256()
@@ -160,13 +161,14 @@ final class Transfer {
                     URLQueryItem(name:"size",value:String(size)), URLQueryItem(name:"offset",value:String(offset)),
                     URLQueryItem(name:"name",value:name)],body:data)
                 offset += Int64(data.count)
-                progress("\(name) · \(offset * 100 / max(size,1))%")
+                let fraction = Double(offset) / Double(max(size, 1))
+                progress("\(name) · \(Int(fraction * 100))%", fraction)
             } while offset < size
         }
         defaults.removeObject(forKey: String(key))
     }
 
-    func collect(progress: @escaping (String) -> Void) async throws -> Int {
+    func collect(progress: @escaping (String, Double?) -> Void) async throws -> Int {
         let items = try JSONDecoder().decode([Item].self, from: await call("/queue"))
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
@@ -189,7 +191,8 @@ final class Transfer {
                     guard data.count == end-offset+1 else { throw Failure("Incomplete download.") }
                     try out.write(contentsOf:data)
                     offset += Int64(data.count)
-                    progress("\(item.name) · \(offset * 100 / max(item.size,1))%")
+                    let fraction = Double(offset) / Double(max(item.size, 1))
+                    progress("\(item.name) · \(Int(fraction * 100))%", fraction)
                 }
                 try out.synchronize()
                 var dest = docs.appendingPathComponent(item.name)

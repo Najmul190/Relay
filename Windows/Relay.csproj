@@ -4,6 +4,7 @@
     <OutputType>WinExe</OutputType>
     <ApplicationIcon>Relay.ico</ApplicationIcon>
     <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

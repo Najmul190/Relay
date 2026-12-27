@@ -1,0 +1,808 @@
+<Window x:Class="RelayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Relay"
+        Width="540"
+        Height="680"
+        MinWidth="420"
+        MinHeight="500"
+        WindowStartupLocation="CenterScreen"
+        Background="#0E0F10"
+        Foreground="#F2F4F3"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        FontSize="13.5"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        AllowDrop="True"
+        DragOver="Window_DragOver"
+        DragLeave="Window_DragLeave"
+        Drop="Window_Drop"
+        KeyDown="Window_KeyDown"
+        Closing="Window_Closing">
+    <Window.Resources>
+        <SolidColorBrush x:Key="CanvasBg" Color="#0E0F10" />
+        <SolidColorBrush x:Key="SurfaceBg" Color="#161819" />
+        <SolidColorBrush x:Key="HoverBg" Color="#1E2123" />
+        <SolidColorBrush x:Key="PressedBg" Color="#25292C" />
+        <SolidColorBrush x:Key="HairlineBrush" Color="#2A2E31" />
+        <SolidColorBrush x:Key="ControlBorderBrush" Color="#666F75" />
+        <SolidColorBrush x:Key="PrimaryTextBrush" Color="#F2F4F3" />
+        <SolidColorBrush x:Key="SecondaryTextBrush" Color="#A1A8A5" />
+        <SolidColorBrush x:Key="MutedTextBrush" Color="#8A928E" />
+        <SolidColorBrush x:Key="AccentBrush" Color="#256B4E" />
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#1F5C42" />
+        <SolidColorBrush x:Key="AccentPressedBrush" Color="#184A35" />
+        <SolidColorBrush x:Key="AccentSignalBrush" Color="#52B788" />
+        <SolidColorBrush x:Key="DestructiveTextBrush" Color="#F08080" />
+        <SolidColorBrush x:Key="DestructiveHoverBg" Color="#2B181A" />
+        <SolidColorBrush x:Key="DestructiveBorderBrush" Color="#7D4347" />
+
+        <Style x:Key="StudioFocusVisual" TargetType="Control">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2"
+                                BorderBrush="{StaticResource AccentSignalBrush}"
+                                BorderThickness="2"
+                                CornerRadius="9" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="14,9" />
+            <Setter Property="MinHeight" Value="38" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource StudioFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentHoverBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentPressedBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.48" />
+                                <Setter Property="Cursor" Value="No" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SecondaryButton" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource SurfaceBg}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="13,9" />
+            <Setter Property="MinHeight" Value="38" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource StudioFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBg}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource PressedBg}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="No" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="QuietRowButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="BorderBrush" Value="{StaticResource HairlineBrush}" />
+        </Style>
+
+        <Style x:Key="DestructiveButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+            <Setter Property="Foreground" Value="{StaticResource DestructiveTextBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource DestructiveBorderBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource DestructiveHoverBg}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3A2023" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="No" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="NavTabButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource SecondaryTextBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="12,7" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource StudioFocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBg}" />
+                                <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkComboBoxItem" TargetType="ComboBoxItem">
+            <Setter Property="Background" Value="{StaticResource SurfaceBg}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBg}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1E2D26" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkComboBox" TargetType="ComboBox">
+            <Setter Property="Background" Value="{StaticResource SurfaceBg}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="MinHeight" Value="38" />
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Segoe UI" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="ItemContainerStyle" Value="{StaticResource DarkComboBoxItem}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          Focusable="False"
+                                          ClickMode="Press"
+                                          Cursor="Hand">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Bd"
+                                                Background="{StaticResource SurfaceBg}"
+                                                BorderBrush="{StaticResource ControlBorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="32" />
+                                                </Grid.ColumnDefinitions>
+                                                <Path Grid.Column="1"
+                                                      Data="M 0 0 L 4 4 L 8 0"
+                                                      Stroke="{StaticResource SecondaryTextBrush}"
+                                                      StrokeThickness="1.5"
+                                                      HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBg}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter Margin="12,0,34,0"
+                                              IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              VerticalAlignment="Center"
+                                              HorizontalAlignment="Left" />
+                            <Popup x:Name="Popup"
+                                   Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="None">
+                                <Border MinWidth="{TemplateBinding ActualWidth}"
+                                        Margin="0,4,0,0"
+                                        Background="{StaticResource SurfaceBg}"
+                                        BorderBrush="{StaticResource ControlBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="2">
+                                    <ScrollViewer MaxHeight="200">
+                                        <ItemsPresenter />
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border Background="#34393D" CornerRadius="4" Margin="1" />
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0"
+                Background="{StaticResource CanvasBg}"
+                BorderBrush="{StaticResource HairlineBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="20,14">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Relay"
+                               FontSize="17"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource PrimaryTextBrush}"
+                               VerticalAlignment="Center" />
+                    <Border Margin="12,0,0,0"
+                            Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="8,3"
+                            VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="StatusDot"
+                                     Width="7"
+                                     Height="7"
+                                     Fill="{StaticResource ControlBorderBrush}"
+                                     Margin="0,0,7,0"
+                                     VerticalAlignment="Center" />
+                            <TextBlock x:Name="StatusText"
+                                       Text="Not paired"
+                                       FontSize="12"
+                                       Foreground="{StaticResource SecondaryTextBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="TransferTabButton"
+                            Content="Transfer"
+                            Style="{StaticResource NavTabButton}"
+                            Click="TransferTab_Click"
+                            Margin="0,0,4,0" />
+                    <Button x:Name="SettingsTabButton"
+                            Content="Settings"
+                            Style="{StaticResource NavTabButton}"
+                            Click="SettingsTab_Click" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Busy / Feedback strip -->
+        <StackPanel Grid.Row="1">
+            <ProgressBar x:Name="BusyBar"
+                         Height="2"
+                         IsIndeterminate="True"
+                         Foreground="{StaticResource AccentSignalBrush}"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Visibility="Collapsed" />
+            <Border x:Name="BannerBorder"
+                    Visibility="Collapsed"
+                    Background="{StaticResource SurfaceBg}"
+                    BorderBrush="{StaticResource HairlineBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="20,10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="BannerText"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center"
+                               FontSize="12.5"
+                               Foreground="{StaticResource PrimaryTextBrush}" />
+                    <Button Grid.Column="1"
+                            Content="Dismiss"
+                            Style="{StaticResource QuietRowButton}"
+                            Margin="12,0,0,0"
+                            Click="DismissBanner_Click" />
+                </Grid>
+            </Border>
+        </StackPanel>
+
+        <!-- Main content -->
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid Margin="20,18,20,24">
+                <!-- Pairing view (shown when unpaired) -->
+                <StackPanel x:Name="PairingView" Visibility="Collapsed">
+                    <TextBlock Text="Pair your iPhone"
+                               FontSize="20"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource PrimaryTextBrush}" />
+                    <TextBlock Text="Choose your local Wi-Fi or Ethernet address, then scan this code in Relay on your iPhone."
+                               Margin="0,6,0,16"
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource SecondaryTextBrush}" />
+
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="18">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Local network address"
+                                               FontSize="12"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               Margin="0,0,0,6" />
+                                    <ComboBox x:Name="AddressCombo"
+                                              Style="{StaticResource DarkComboBox}"
+                                              SelectionChanged="AddressCombo_SelectionChanged" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        Content="Refresh"
+                                        Style="{StaticResource SecondaryButton}"
+                                        VerticalAlignment="Bottom"
+                                        Margin="10,0,0,0"
+                                        Click="RefreshAddresses_Click" />
+                            </Grid>
+
+                            <Border x:Name="NoNetworkState"
+                                    Visibility="Collapsed"
+                                    Background="{StaticResource CanvasBg}"
+                                    BorderBrush="{StaticResource HairlineBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="16"
+                                    Margin="0,4,0,0">
+                                <TextBlock Text="No local IPv4 network address found. Connect this PC to Wi-Fi or Ethernet, then select Refresh."
+                                           TextWrapping="Wrap"
+                                           Foreground="{StaticResource SecondaryTextBrush}" />
+                            </Border>
+
+                            <StackPanel x:Name="QrContainer" HorizontalAlignment="Center" Margin="0,4,0,0">
+                                <Border Background="#FFFFFF"
+                                        CornerRadius="10"
+                                        Padding="14"
+                                        HorizontalAlignment="Center">
+                                    <Image x:Name="QrImage"
+                                           Width="220"
+                                           Height="220"
+                                           RenderOptions.BitmapScalingMode="NearestNeighbor" />
+                                </Border>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
+                                    <TextBlock x:Name="QrExpiryText"
+                                               Text="Valid for 3:00"
+                                               FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                               FontSize="12"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               VerticalAlignment="Center" />
+                                    <Button Content="New code"
+                                            Style="{StaticResource QuietRowButton}"
+                                            Margin="12,0,0,0"
+                                            Click="RegenerateQr_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- Transfer view (shown when paired) -->
+                <StackPanel x:Name="TransferView" Visibility="Collapsed">
+                    <!-- Drop & Send focal card -->
+                    <Border x:Name="DropZoneBorder"
+                            Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="18">
+                        <StackPanel>
+                            <TextBlock Text="Send to iPhone"
+                                       FontSize="15.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource PrimaryTextBrush}" />
+                            <TextBlock x:Name="DropHintText"
+                                       Text="Drop files or folders anywhere on this window, or choose below. Folders are compressed as ZIP."
+                                       Margin="0,5,0,16"
+                                       TextWrapping="Wrap"
+                                       FontSize="12.5"
+                                       Foreground="{StaticResource SecondaryTextBrush}" />
+                            <WrapPanel>
+                                <Button x:Name="SendFilesButton"
+                                        Content="Send files"
+                                        Style="{StaticResource PrimaryButton}"
+                                        Margin="0,0,8,8"
+                                        Click="SendFiles_Click" />
+                                <Button x:Name="SendFolderButton"
+                                        Content="Send folder (ZIP)"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Margin="0,0,8,8"
+                                        Click="SendFolder_Click" />
+                                <Button x:Name="SendClipboardButton"
+                                        Content="Send clipboard"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Margin="0,0,0,8"
+                                        Click="SendClipboard_Click" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Outgoing Queue -->
+                    <Grid Margin="0,22,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="QueueHeading"
+                                   Text="Waiting for iPhone"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PrimaryTextBrush}"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12">
+                        <Grid>
+                            <TextBlock x:Name="QueueEmptyText"
+                                       Text="Nothing waiting. Queue files above or right-click a file in Explorer, then open Relay on your iPhone."
+                                       Margin="16,14"
+                                       TextWrapping="Wrap"
+                                       FontSize="12.5"
+                                       Foreground="{StaticResource MutedTextBrush}" />
+                            <ItemsControl x:Name="QueueList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border BorderBrush="{StaticResource HairlineBrush}"
+                                                BorderThickness="0,0,0,1"
+                                                Padding="14,10">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <TextBlock Text="{Binding Name}"
+                                                               Foreground="{StaticResource PrimaryTextBrush}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               FontWeight="Medium" />
+                                                    <TextBlock Text="{Binding Meta}"
+                                                               Foreground="{StaticResource MutedTextBrush}"
+                                                               FontSize="12"
+                                                               Margin="0,2,0,0" />
+                                                </StackPanel>
+                                                <Button Grid.Column="1"
+                                                        Content="Remove"
+                                                        Tag="{Binding Id}"
+                                                        Style="{StaticResource QuietRowButton}"
+                                                        VerticalAlignment="Center"
+                                                        Click="RemoveQueued_Click" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Grid>
+                    </Border>
+
+                    <!-- Received from iPhone -->
+                    <Grid Margin="0,22,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ReceivedHeading"
+                                   Text="Received from iPhone"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PrimaryTextBrush}"
+                                   VerticalAlignment="Center" />
+                        <Button x:Name="CopyLatestTextButton"
+                                Grid.Column="1"
+                                Content="Copy latest text"
+                                Style="{StaticResource QuietRowButton}"
+                                Margin="0,0,6,0"
+                                Click="CopyLatestText_Click" />
+                        <Button Grid.Column="2"
+                                Content="Open folder"
+                                Style="{StaticResource QuietRowButton}"
+                                Click="OpenInbox_Click" />
+                    </Grid>
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12">
+                        <Grid>
+                            <TextBlock x:Name="ReceivedEmptyText"
+                                       Text="No files received yet. Share photos, links, or files from Relay on your iPhone."
+                                       Margin="16,14"
+                                       TextWrapping="Wrap"
+                                       FontSize="12.5"
+                                       Foreground="{StaticResource MutedTextBrush}" />
+                            <ItemsControl x:Name="ReceivedList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border BorderBrush="{StaticResource HairlineBrush}"
+                                                BorderThickness="0,0,0,1"
+                                                Padding="14,10">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <TextBlock Text="{Binding Name}"
+                                                               Foreground="{StaticResource PrimaryTextBrush}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               FontWeight="Medium" />
+                                                    <TextBlock Text="{Binding Meta}"
+                                                               Foreground="{StaticResource MutedTextBrush}"
+                                                               FontSize="12"
+                                                               Margin="0,2,0,0" />
+                                                </StackPanel>
+                                                <Button Grid.Column="1"
+                                                        Content="Copy"
+                                                        Tag="{Binding FullPath}"
+                                                        Visibility="{Binding CopyVisibility}"
+                                                        Style="{StaticResource QuietRowButton}"
+                                                        Margin="0,0,6,0"
+                                                        VerticalAlignment="Center"
+                                                        Click="CopyReceivedFile_Click" />
+                                                <Button Grid.Column="2"
+                                                        Content="Open"
+                                                        Tag="{Binding FullPath}"
+                                                        Style="{StaticResource QuietRowButton}"
+                                                        VerticalAlignment="Center"
+                                                        Click="OpenReceivedFile_Click" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <!-- Settings view -->
+                <StackPanel x:Name="SettingsView" Visibility="Collapsed">
+                    <TextBlock Text="Settings"
+                               FontSize="20"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource PrimaryTextBrush}"
+                               Margin="0,0,0,16" />
+
+                    <!-- Windows integration -->
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="16"
+                            Margin="0,0,0,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,14,0">
+                                <TextBlock Text="Startup and Explorer menu"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource PrimaryTextBrush}" />
+                                <TextBlock x:Name="IntegrationStatusText"
+                                           Text="Off. Start Relay at sign-in and add Send to iPhone via Relay to right-click menus."
+                                           Margin="0,4,0,0"
+                                           TextWrapping="Wrap"
+                                           FontSize="12.5"
+                                           Foreground="{StaticResource SecondaryTextBrush}" />
+                            </StackPanel>
+                            <Button x:Name="ToggleIntegrationButton"
+                                    Grid.Column="1"
+                                    Content="Enable"
+                                    Style="{StaticResource SecondaryButton}"
+                                    VerticalAlignment="Center"
+                                    Click="ToggleIntegration_Click" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Network & storage -->
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="16"
+                            Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Local receiver"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource PrimaryTextBrush}" />
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="PC IPv4 address"
+                                               FontSize="12"
+                                               Foreground="{StaticResource MutedTextBrush}" />
+                                    <TextBlock x:Name="LocalIpText"
+                                               Text="Detecting..."
+                                               FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                               FontSize="13"
+                                               Foreground="{StaticResource PrimaryTextBrush}"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button x:Name="CopyIpButton"
+                                        Grid.Column="1"
+                                        Content="Copy IP"
+                                        Style="{StaticResource QuietRowButton}"
+                                        VerticalAlignment="Center"
+                                        Click="CopyIp_Click" />
+                            </Grid>
+                            <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,12" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,10,0">
+                                    <TextBlock Text="Received files folder"
+                                               FontSize="12"
+                                               Foreground="{StaticResource MutedTextBrush}" />
+                                    <TextBlock x:Name="InboxPathText"
+                                               FontSize="12.5"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        Content="Open folder"
+                                        Style="{StaticResource QuietRowButton}"
+                                        VerticalAlignment="Center"
+                                        Click="OpenInbox_Click" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Pairing & lifecycle -->
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="16">
+                        <StackPanel>
+                            <TextBlock Text="Device and app"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource PrimaryTextBrush}" />
+                            <TextBlock x:Name="DeviceStatusDetail"
+                                       Text="One iPhone can be paired at a time over HTTPS on TCP 48731."
+                                       Margin="0,4,0,14"
+                                       TextWrapping="Wrap"
+                                       FontSize="12.5"
+                                       Foreground="{StaticResource SecondaryTextBrush}" />
+                            <WrapPanel>
+                                <Button x:Name="ForgetButton"
+                                        Content="Forget iPhone"
+                                        Style="{StaticResource DestructiveButton}"
+                                        Margin="0,0,8,0"
+                                        Click="ForgetIphone_Click" />
+                                <Button Content="Quit Relay"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Click="QuitRelay_Click" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+    </Grid>
+</Window>

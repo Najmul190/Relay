@@ -1,6 +1,9 @@
-using System.Text.Json;
+using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
 
 static class Tests
 {
@@ -48,10 +51,15 @@ static class Tests
         Check(!Directory.EnumerateFiles(hub.Queue).Any());
         hub.Enqueue(file);
         Check(hub.Pending()==1);
+        Check(hub.ListPending().Length==1);
         var item=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
         client.DefaultRequestHeaders.Range=new RangeHeaderValue(3,null);
         Check(await client.GetStringAsync("/queue/"+item.Id)=="def");
         client.DefaultRequestHeaders.Range=null;
+        Check(hub.RemovePending(item.Id));
+        Check(hub.Pending()==0);
+        hub.Enqueue(file);
+        Check(hub.Pending()==1);
         hub.Forget();
         Check((await client.GetAsync("/queue")).StatusCode==HttpStatusCode.Unauthorized);
         await Pair('b');
