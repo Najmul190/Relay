@@ -389,6 +389,7 @@ static class Tests
         await TestUploadCanFinalizeAfterStorageFailure(hub, client);
         await TestOffsetsBeyondFourGiB(hub, client, firstOwner);
         await TestEmptyUpload(hub, client);
+        await TestLongUploadName(hub, client);
         for(int i=0;i<2;i++)
         {
             var path="/upload/"+Guid.NewGuid();
@@ -793,6 +794,41 @@ static class Tests
         if (await client.GetStringAsync(path) != "done" || new FileInfo(saved).Length != 0)
             throw new InvalidOperationException("A zero-byte upload should save an empty file under its original name.");
         File.Delete(saved);
+    }
+
+    static async Task TestLongUploadName(Hub hub, HttpClient client)
+    {
+        var stem = new string('x', 246);
+        var name = stem + "🚀abc.txt";
+        var original = Path.Combine(hub.Inbox, name);
+        var occupied = Path.Combine(hub.Inbox, stem + " (2).txt");
+        var next = Path.Combine(hub.Inbox, stem + " (3).txt");
+        try
+        {
+            async Task Send(string text)
+            {
+                var path = "/upload/" + Guid.NewGuid();
+                var query = $"?name={Uri.EscapeDataString(name)}&offset=0&size={text.Length}&digest={Hub.Digest(name + "\0" + text)}";
+                using var content = new StringContent(text);
+                using var result = await client.PutAsync(path + query, content);
+                result.EnsureSuccessStatusCode();
+                if (await client.GetStringAsync(path) != "done")
+                    throw new InvalidOperationException("The long-name upload did not commit.");
+            }
+
+            await Send("original");
+            File.WriteAllText(occupied, "existing numbered file");
+            await Send("third file");
+            if (File.ReadAllText(original) != "original" || File.ReadAllText(occupied) != "existing numbered file" ||
+                File.ReadAllText(next) != "third file")
+                throw new InvalidOperationException("The long-name upload must keep earlier files and save the duplicate with a valid suffix.");
+        }
+        finally
+        {
+            File.Delete(original);
+            File.Delete(occupied);
+            File.Delete(next);
+        }
     }
 
     static async Task TestOffsetsBeyondFourGiB(Hub hub, HttpClient client, string owner)

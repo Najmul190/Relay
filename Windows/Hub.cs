@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Buffers;
+using System.Globalization;
 
 record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
 record PendingDelivery(Item Item, TrustedPhone Phone);
@@ -17,6 +18,7 @@ record ReceiveFailure(IncomingTransfer Transfer, string Name, ReceiveFailureReas
 class Hub
 {
     public const int Port = 48731;
+    const int MaxFileNameLength = 255;
     public static readonly TimeSpan InviteLifetime = TimeSpan.FromMinutes(3);
     public readonly string Root, Inbox, Queue;
     readonly PhoneRegistry phones;
@@ -175,21 +177,7 @@ class Hub
                     throw new IOException("The staged copy failed its integrity check.");
             }
 
-            for (int i = 1; ; i++)
-            {
-                string name = item.Name;
-                if (i > 1)
-                {
-                    string suffix = $" ({i})";
-                    string extension = Path.GetExtension(item.Name);
-                    if (extension.Length + suffix.Length >= 255) extension = "";
-                    string stem = Path.GetFileNameWithoutExtension(item.Name);
-                    name = stem[..Math.Min(stem.Length, 255 - extension.Length - suffix.Length)] + suffix + extension;
-                }
-                var destination = Path.Combine(folder, name);
-                try { File.Move(staged, destination); return destination; }
-                catch (IOException) when (File.Exists(destination) || Directory.Exists(destination)) { }
-            }
+            return MoveToFreeName(staged, folder, item.Name);
         }
         finally
         {
@@ -570,9 +558,53 @@ class Hub
     }
 
     static bool ValidFileName(string? name) =>
-        name is { Length: > 0 and <= 255 } && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+        name is { Length: > 0 and <= MaxFileNameLength } && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
         name.TrimEnd(' ','.') == name && !Regex.IsMatch(name,
             @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)", RegexOptions.IgnoreCase);
+
+    static string MoveToFreeName(string staged, string folder, string name)
+    {
+        for (int copy = 1; ; copy++)
+        {
+            string fileName = copy == 1 ? name : NumberedFileName(name, copy);
+            var destination = Path.Combine(folder, fileName);
+            if (File.Exists(destination) || Directory.Exists(destination)) continue;
+            try
+            {
+                File.Move(staged, destination);
+                return destination;
+            }
+            catch (IOException) when (File.Exists(staged) && (File.Exists(destination) || Directory.Exists(destination)))
+            {
+                // Another application claimed the name after the check.
+            }
+        }
+    }
+
+    static string NumberedFileName(string name, int copy)
+    {
+        string suffix = FormattableString.Invariant($" ({copy})");
+        string extension = Path.GetExtension(name);
+        string stem = Path.GetFileNameWithoutExtension(name);
+        if (extension.Length + suffix.Length >= MaxFileNameLength)
+        {
+            extension = "";
+            stem = name;
+        }
+        int limit = MaxFileNameLength - suffix.Length - extension.Length;
+        if (stem.Length > limit)
+        {
+            int end = 0;
+            while (end < limit)
+            {
+                int next = end + StringInfo.GetNextTextElementLength(stem.AsSpan(end));
+                if (next > limit) break;
+                end = next;
+            }
+            stem = end == 0 ? "_" : stem[..end];
+        }
+        return stem + suffix + extension;
+    }
 
     // Windows reports exhausted disk space or disk quota through these HRESULTs.
     static bool IsStorageFull(IOException error) =>
@@ -580,7 +612,7 @@ class Hub
 
     async Task<IResult> Upload(Guid id,long offset,long size,string name,string? digest,HttpRequest request)
     {
-        if (name.Length > 180 || !ValidFileName(name)
+        if (!ValidFileName(name)
             || (digest != null && !Regex.IsMatch(digest,@"\A[0-9A-Fa-f]{64}\z"))
             || size<0 || offset<0 || offset>size || request.ContentLength is not long length ||
             length>8*1024*1024 || length>size-offset) return Results.BadRequest();
@@ -622,21 +654,10 @@ class Hub
                 if (CheckAccess(owner, upload: true) is { } blocked) return blocked;
                 File.WriteAllText(path+".part:Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
                 using (var marker = File.Create(path + ".commit")) marker.Flush(flushToDisk: true);
-                for (int i = 1; ; i++)
-                {
-                    var filename = i == 1 ? name : $"{Path.GetFileNameWithoutExtension(name)} ({i}){Path.GetExtension(name)}";
-                    var dest = Path.Combine(Inbox, filename);
-                    if (File.Exists(dest) || Directory.Exists(dest)) continue;
-                    try { File.Move(path + ".part", dest); }
-                    catch (IOException) when (File.Exists(path + ".part") && (File.Exists(dest) || Directory.Exists(dest)))
-                    {
-                        continue;
-                    }
-                    using (var receipt = File.Create(path + ".done")) receipt.Flush(flushToDisk: true);
-                    File.Delete(path + ".commit");
-                    Received?.Invoke(new ReceivedFile(transfer, filename));
-                    break;
-                }
+                var destination = MoveToFreeName(path + ".part", Inbox, name);
+                using (var receipt = File.Create(path + ".done")) receipt.Flush(flushToDisk: true);
+                File.Delete(path + ".commit");
+                Received?.Invoke(new ReceivedFile(transfer, Path.GetFileName(destination)));
             }
             return Results.Ok();
         }

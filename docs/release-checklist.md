@@ -8,6 +8,7 @@
 - Confirm the hosted HTTPS run saves one zero-byte file in each direction under its original name and acknowledges the iPhone delivery.
 - Confirm the hosted HTTPS run saves the original and a second file with the same name in both directions. Their contents must match their sources and the second file should have a numbered suffix.
 - Check the simulator regression for a duplicate filename near the iPhone’s filesystem limit. The shortened filename should keep its extension and numbered suffix, and the previously saved files must remain intact.
+- Check the Windows self-test for an upload at the 255 UTF-16 code-unit filename limit. A duplicate should keep the extension, receive a valid numbered filename without splitting the emoji and leave earlier files intact.
 - Check the Windows folder ZIP test for nested paths, a Unicode filename, duplicate basenames in different folders, a zero-byte file and an empty directory. Confirm the hosted iPhone receives and acknowledges an intact folder ZIP.
 - Check the Windows transfer-window smoke test for upload failures. A storage or checksum failure should show recovery instructions and leave other active uploads visible.
 - Check the Windows send-queue diagnostics and retry tests. They cover the low-storage message and replacing a read-only staged copy left by an interrupted attempt.
