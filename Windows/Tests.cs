@@ -11,10 +11,11 @@ static class Tests
         {
             var hub = new Hub(Path.Combine(root.FullName, "profile"), Path.Combine(root.FullName, "inbox"));
             File.WriteAllText(Path.Combine(hub.Root, "phone"), Hub.Digest(new string('a', 64)));
-            var received = Path.Combine(hub.Inbox, "Received.txt");
+            var received = Path.Combine(hub.Inbox, "Received, résumé.txt");
             File.WriteAllText(received, "Ready");
             hub.Enqueue(received, hub.Phones().Single());
-            using var window = new TransferWindow(hub, _ => throw new InvalidOperationException("Already paired"));
+            var revealed = new List<string>();
+            using var window = new TransferWindow(hub, _ => throw new InvalidOperationException("Already paired"), revealed.Add);
             window.Show();
             var list = window.Controls[0].Controls.OfType<ListView>().Single();
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Waiting" ||
@@ -27,6 +28,24 @@ static class Tests
             window.ShowReceived("Incoming.txt");
             if (progress.Visible) throw new InvalidOperationException("The progress bar should hide after delivery.");
             if (screenshot != null) Capture(window, screenshot);
+            var reveal = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Show in Explorer");
+            if (reveal.Visible) throw new InvalidOperationException("Explorer should need a received file selection.");
+            list.Items[1].Selected = true;
+            reveal.PerformClick();
+            if (revealed.Count != 1 || revealed[0] != received)
+                throw new InvalidOperationException("Explorer should receive the exact path of the selected file.");
+
+            var moved = Path.Combine(hub.Inbox, "Moved.txt");
+            File.WriteAllText(moved, "Moved");
+            window.RefreshTransfers();
+            list.Items.Cast<ListViewItem>().Single(row => Equals(row.Tag, moved)).Selected = true;
+            File.Delete(moved);
+            reveal.PerformClick();
+            if (revealed.Count != 1 || reveal.Visible || list.Items.Count != 2 ||
+                !window.Controls[0].Controls.OfType<Label>().Any(label => label.Text == "That file has moved or been deleted."))
+                throw new InvalidOperationException("A missing file should be removed from the list without opening Explorer.");
+
             var original = hub.Phones().Single();
             list.Items[0].Selected = true;
             list.Items[0].Focused = true;

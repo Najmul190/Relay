@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 sealed class TransferWindow : Form
 {
@@ -22,15 +23,17 @@ sealed class TransferWindow : Form
     readonly Button clear = new() { Text = "Clear history", AutoSize = true };
     readonly Button retry = new() { Text = "Retry selected", AutoSize = true };
     readonly Button recover = new() { Text = "Save local copy…", AutoSize = true, Visible = false };
+    readonly Button reveal = new() { Text = "Show in Explorer", AutoSize = true, Visible = false };
     readonly Label title = new() { Text = "Relay", AutoSize = true };
     TrustedPhone[] devices = [];
     bool copying;
     bool hasHistory;
     bool refreshing;
 
-    public TransferWindow(Hub hub, Action<IWin32Window> managePhones)
+    public TransferWindow(Hub hub, Action<IWin32Window> managePhones, Action<string>? showInExplorer = null)
     {
         this.hub = hub;
+        Action<string> revealFile = showInExplorer ?? SelectInExplorer;
         Text = "Relay";
         ClientSize = new Size(710, 470);
         MinimumSize = new Size(520, 360);
@@ -61,6 +64,7 @@ sealed class TransferWindow : Form
         footer.Controls.Add(cancel);
         footer.Controls.Add(retry);
         footer.Controls.Add(recover);
+        footer.Controls.Add(reveal);
         footer.Controls.Add(clear);
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(connection, 0, 1);
@@ -83,7 +87,8 @@ sealed class TransferWindow : Form
             using var dialog = new FolderBrowserDialog();
             if (dialog.ShowDialog(this) == DialogResult.OK) await QueueFiles([dialog.SelectedPath]);
         };
-        open.Click += (_, _) => OpenPath(hub.Inbox);
+        open.Click += (_, _) => OpenInbox();
+        reveal.Click += (_, _) => OpenSelection(revealFile);
         transfers.SelectedIndexChanged += (_, _) =>
         {
             if (refreshing) return;
@@ -92,10 +97,12 @@ sealed class TransferWindow : Form
             if (!copying && Selection is UndeliveredCopy)
                 feedback.Text = "This iPhone is no longer paired. Save the staged file to a folder or discard the staged copy.";
         };
-        transfers.DoubleClick += (_, _) => OpenSelection();
+        transfers.DoubleClick += (_, _) => OpenSelection(revealFile);
         transfers.KeyDown += (_, e) =>
         {
-            if (e.KeyCode == Keys.Enter) { e.Handled = true; OpenSelection(); }
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            OpenSelection(revealFile);
         };
         cancel.Click += (_, _) =>
         {
@@ -204,6 +211,7 @@ sealed class TransferWindow : Form
         cancel.Enabled = !copying && (Selection is PendingDelivery or FailedSend or UndeliveredCopy);
         recover.Visible = Selection is UndeliveredCopy;
         recover.Enabled = !copying && recover.Visible;
+        reveal.Visible = Selection is string;
         retry.Enabled = !copying && Selection is FailedSend failure &&
             devices.Any(phone => phone.Id == failure.PhoneId && phone.CanReceiveFromPc);
         clear.Enabled = !copying && hasHistory;
@@ -346,9 +354,19 @@ sealed class TransferWindow : Form
         }
     }
 
-    void OpenSelection()
+    void OpenSelection(Action<string> revealFile)
     {
-        if (Selection is string path) OpenPath(path);
+        if (Selection is string path)
+        {
+            if (!File.Exists(path))
+            {
+                RefreshTransfers();
+                feedback.Text = "That file has moved or been deleted.";
+                return;
+            }
+            try { revealFile(path); }
+            catch (Exception error) { feedback.Text = $"Could not show the file in Explorer. {error.Message}"; }
+        }
         else if (Selection is FailedSend failure) ShowFailure(failure);
         else if (Selection is UndeliveredCopy copy) _ = SaveLocalCopy(copy);
     }
@@ -408,9 +426,27 @@ sealed class TransferWindow : Form
         }
     }
 
-    void OpenPath(string path)
+    void OpenInbox()
     {
-        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+        try { Process.Start(new ProcessStartInfo(hub.Inbox) { UseShellExecute = true }); }
         catch (Exception error) { feedback.Text = error.Message; }
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    static extern int SHParseDisplayName(string name, IntPtr bindContext, out IntPtr item,
+        uint requestedAttributes, IntPtr attributes);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    static extern int SHOpenFolderAndSelectItems(IntPtr item, uint childCount, IntPtr children, uint flags);
+
+    static void SelectInExplorer(string path)
+    {
+        Marshal.ThrowExceptionForHR(SHParseDisplayName(path, IntPtr.Zero, out var item, 0, IntPtr.Zero));
+        try
+        {
+            // With no child list, the shell opens this item's parent and selects the item.
+            Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(item, 0, IntPtr.Zero, 0));
+        }
+        finally { Marshal.FreeCoTaskMem(item); }
     }
 }
