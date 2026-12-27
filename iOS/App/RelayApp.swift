@@ -18,18 +18,24 @@ struct ReceivedFile: Identifiable, Hashable {
     let size: Int64
     let date: Date
     let linkURL: URL?
+    let textPreview: String?
     var id: URL { url }
-    var isText: Bool { url.pathExtension.lowercased() == "txt" }
+    var isText: Bool {
+        ["txt", "md", "json", "log", "csv", "xml"].contains(url.pathExtension.lowercased())
+    }
 }
 
 struct Home: View {
     @Environment(\.scenePhase) var phase
     @Environment(\.openURL) private var openURL
+    @AppStorage("autoSavePhotos") private var autoSavePhotos = true
     @State private var host = (try? Peer.load().host) ?? ""
     @State private var scanning = false
     @State private var showingSettings = false
     @State private var confirmingClearAll = false
+    @State private var viewingFile: ReceivedFile? = nil
     @State private var searchQuery = ""
+    @State private var draftNote = ""
     enum Picker: String, Identifiable {
         case files, photos
         var id: String { rawValue }
@@ -50,17 +56,27 @@ struct Home: View {
         return files.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
-    static func extractSingleURL(from url: URL, size: Int64) -> URL? {
-        guard url.pathExtension.lowercased() == "txt", size > 0, size <= 256 * 1024 else { return nil }
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+    static func inspectText(from url: URL, size: Int64) -> (link: URL?, preview: String?) {
+        let ext = url.pathExtension.lowercased()
+        guard ["txt", "md", "json", "log", "csv", "xml"].contains(ext), size > 0, size <= 256 * 1024 else {
+            return (nil, nil)
+        }
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return (nil, nil) }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 2048,
-              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              let parsed = URL(string: trimmed),
-              let scheme = parsed.scheme?.lowercased(),
-              (scheme == "http" || scheme == "https"),
-              parsed.host != nil else { return nil }
-        return parsed
+        guard !trimmed.isEmpty else { return (nil, nil) }
+
+        var link: URL? = nil
+        if trimmed.count <= 2048,
+           trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+           let parsed = URL(string: trimmed),
+           let scheme = parsed.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https"),
+           parsed.host != nil {
+            link = parsed
+        }
+        let firstLine = trimmed.split(whereSeparator: \.isNewline).first.map(String.init) ?? trimmed
+        let snippet = firstLine.count > 90 ? String(firstLine.prefix(90)) + "…" : firstLine
+        return (link, snippet)
     }
 
     func refresh() {
@@ -72,12 +88,14 @@ struct Home: View {
         files = urls.compactMap { url in
             let values = try? url.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
             let size = Int64(values?.fileSize ?? 0)
+            let inspected = Self.inspectText(from: url, size: size)
             return ReceivedFile(
                 url: url,
                 name: url.lastPathComponent,
                 size: size,
                 date: values?.creationDate ?? .distantPast,
-                linkURL: Self.extractSingleURL(from: url, size: size)
+                linkURL: inspected.link,
+                textPreview: inspected.preview
             )
         }.sorted { $0.date > $1.date }
     }
@@ -144,33 +162,65 @@ struct Home: View {
         }
     }
 
+    func sendTextContent(_ text: String, prefix: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            statusText = "Type text or copy something first."
+            isError = true
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let isUrl = trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil &&
+            URL(string: trimmed).flatMap({ $0.scheme?.lowercased() }).map({ $0 == "http" || $0 == "https" }) == true
+        let fileName = prefix == "Clipboard" ? "Clipboard.txt" : "\(isUrl ? "Link" : prefix)-\(formatter.string(from: Date())).txt"
+        run {
+            let client = try Transfer(Peer.load())
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let file = dir.appendingPathComponent(fileName)
+            try trimmed.write(to: file, atomically: true, encoding: .utf8)
+            try await client.send(file, progress: updateProgress)
+            return "Sent \(fileName) to PC."
+        }
+    }
+
+    func sendNote() {
+        let text = draftNote
+        draftNote = ""
+        sendTextContent(text, prefix: "Note")
+    }
+
     func sendClipboard() {
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
             statusText = "Copy text or a link first."
             isError = true
             return
         }
-        run {
-            let client = try Transfer(Peer.load())
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let file = dir.appendingPathComponent("Clipboard.txt")
-            try text.write(to: file, atomically: true, encoding: .utf8)
-            try await client.send(file, progress: updateProgress)
-            return "Sent clipboard text to PC."
-        }
+        sendTextContent(text, prefix: "Clipboard")
     }
 
     func collect(silentIfEmpty: Bool = false) {
         guard picker == nil && !scanning && !busy else { return }
         refresh()
         guard isPaired else { return }
+        let shouldAutoSave = autoSavePhotos
         run {
-            let n = try await Transfer(Peer.load()).collect(progress: updateProgress)
+            let savedURLs = try await Transfer(Peer.load()).collect(progress: updateProgress)
+            let n = savedURLs.count
             if n == 0 { return silentIfEmpty ? "" : "Up to date. No new files waiting on PC." }
-            if Peer.localOnly { return "Saved \(n) in Relay. Tap share on a file to export it." }
-            return "Saved \(n) to Files → On My iPhone → Relay."
+            var photoSuffix = ""
+            if shouldAutoSave {
+                let result = await PhotosSaver.saveToPhotos(savedURLs)
+                if result.saved > 0 {
+                    photoSuffix = " (\(result.saved) added to Photos)"
+                } else if result.denied {
+                    photoSuffix = " (Photos access denied)"
+                }
+            }
+            if Peer.localOnly { return "Saved \(n) in Relay\(photoSuffix). Tap a file to view it." }
+            return "Saved \(n) file\(n == 1 ? "" : "s")\(photoSuffix)."
         }
     }
 
@@ -221,6 +271,7 @@ struct Home: View {
                 .padding(.top, 12)
                 .padding(.bottom, 32)
             }
+            .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 if isPaired && !busy {
                     collect()
@@ -245,6 +296,16 @@ struct Home: View {
             Button("Delete all", role: .destructive) { clearAllReceived() }
             Button("Cancel", role: .cancel) {}
         }
+        .sheet(item: $viewingFile) { file in
+            Group {
+                if file.isText {
+                    TextViewerSheet(file: file)
+                } else {
+                    QuickLookSheet(file: file)
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
         .sheet(isPresented: $scanning) {
             ScannerSheet(
                 onFound: { json in
@@ -262,6 +323,7 @@ struct Home: View {
         .sheet(isPresented: $showingSettings) {
             SettingsSheet(
                 host: $host,
+                autoSavePhotos: $autoSavePhotos,
                 onSaved: {
                     showingSettings = false
                     collect()
@@ -498,6 +560,45 @@ struct Home: View {
                 .disabled(busy)
                 .opacity(busy ? 0.5 : 1)
             }
+
+            Rectangle()
+                .fill(RelayTheme.hairline)
+                .frame(height: 1)
+                .padding(.vertical, 2)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Quick note or link")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(RelayTheme.secondaryText)
+
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField("Type a note or paste a link…", text: $draftNote, axis: .vertical)
+                        .lineLimit(1...5)
+                        .font(.subheadline)
+                        .foregroundStyle(RelayTheme.primaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(RelayTheme.canvas)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                    Button {
+                        sendNote()
+                    } label: {
+                        Text("Send")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(draftNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy ? RelayTheme.elevated : RelayTheme.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .disabled(busy || draftNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
         .padding(18)
         .background(RelayTheme.surface)
@@ -576,7 +677,7 @@ struct Home: View {
                     Text("No files received yet")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(RelayTheme.primaryText)
-                    Text("Queue files or clipboard text in Relay on your PC, then pull down or tap Check now.")
+                    Text("Queue files or notes in Relay on your PC, then pull down or tap Check now.")
                         .font(.footnote)
                         .foregroundStyle(RelayTheme.mutedText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -631,29 +732,42 @@ struct Home: View {
     private func receivedRow(_ file: ReceivedFile) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Image(systemName: file.linkURL != nil ? "link" : iconName(for: file.url))
-                    .font(.system(size: 16))
-                    .foregroundStyle(file.linkURL != nil ? RelayTheme.accentSignal : RelayTheme.secondaryText)
-                    .frame(width: 24)
+                Button {
+                    viewingFile = file
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: file.linkURL != nil ? "link" : iconName(for: file.url))
+                            .font(.system(size: 16))
+                            .foregroundStyle(file.linkURL != nil ? RelayTheme.accentSignal : RelayTheme.secondaryText)
+                            .frame(width: 24)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(file.name)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(RelayTheme.primaryText)
-                        .lineLimit(1)
-                    if let linkHost = file.linkURL?.host {
-                        Text("\(formatBytes(file.size)) · \(linkHost)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(RelayTheme.mutedText)
-                            .lineLimit(1)
-                    } else {
-                        Text("\(formatBytes(file.size)) · \(file.date.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(RelayTheme.mutedText)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(file.name)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RelayTheme.primaryText)
+                                .lineLimit(1)
+                            if let preview = file.textPreview, file.linkURL == nil {
+                                Text(preview)
+                                    .font(.caption)
+                                    .foregroundStyle(RelayTheme.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            if let linkHost = file.linkURL?.host {
+                                Text("\(formatBytes(file.size)) · \(linkHost)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(RelayTheme.mutedText)
+                                    .lineLimit(1)
+                            } else {
+                                Text("\(formatBytes(file.size)) · \(file.date.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(RelayTheme.mutedText)
+                            }
+                        }
+                        Spacer(minLength: 4)
                     }
+                    .contentShape(Rectangle())
                 }
-
-                Spacer(minLength: 4)
+                .buttonStyle(.plain)
 
                 ShareLink(item: file.url) {
                     Image(systemName: "square.and.arrow.up")
@@ -676,6 +790,22 @@ struct Home: View {
 
             if file.isText || file.linkURL != nil {
                 HStack(spacing: 8) {
+                    Button {
+                        viewingFile = file
+                    } label: {
+                        Text("View")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(RelayTheme.primaryText)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(RelayTheme.elevated)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(RelayTheme.hairline, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+
                     if let link = file.linkURL {
                         Button {
                             openURL(link)
@@ -709,7 +839,7 @@ struct Home: View {
                                 isError = true
                             }
                         } label: {
-                            Text("Copy text")
+                            Text("Copy")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(RelayTheme.primaryText)
                                 .padding(.horizontal, 12)
@@ -732,10 +862,11 @@ struct Home: View {
 
     private func iconName(for url: URL) -> String {
         switch url.pathExtension.lowercased() {
-        case "jpg", "jpeg", "png", "heic", "webp", "gif": return "photo"
+        case "jpg", "jpeg", "png", "heic", "heif", "webp", "gif": return "photo"
         case "mp4", "mov", "m4v": return "film"
-        case "txt", "md", "json", "log": return "doc.text"
+        case "txt", "md", "json", "log", "csv": return "doc.text"
         case "zip", "tar", "gz": return "archivebox"
+        case "pdf": return "doc.richtext"
         default: return "doc"
         }
     }
@@ -748,6 +879,7 @@ struct Home: View {
 struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var host: String
+    @Binding var autoSavePhotos: Bool
     let onSaved: () -> Void
     let onRemoved: () -> Void
 
@@ -798,6 +930,27 @@ struct SettingsSheet: View {
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Toggle(isOn: $autoSavePhotos) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Auto-save images to Photos")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(RelayTheme.primaryText)
+                                    Text("Automatically add received photos and videos to your iPhone Photos gallery.")
+                                        .font(.footnote)
+                                        .foregroundStyle(RelayTheme.mutedText)
+                                }
+                            }
+                            .tint(RelayTheme.accentSignal)
+                        }
+                        .padding(16)
+                        .background(RelayTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(RelayTheme.hairline, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
 
                         VStack(alignment: .leading, spacing: 12) {
                             Text("PC IPv4 address")
@@ -906,7 +1059,7 @@ struct SettingsSheet: View {
                     .padding(18)
                 }
             }
-            .navigationTitle("Connection")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

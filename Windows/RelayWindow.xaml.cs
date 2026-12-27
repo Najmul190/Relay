@@ -150,8 +150,16 @@ public partial class RelayWindow : Window
             return;
         }
 
+        if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control &&
+            !showingSettings && hub.Paired && NoteTextBox.IsKeyboardFocusWithin)
+        {
+            e.Handled = true;
+            await SendTypedNoteAsync();
+            return;
+        }
+
         if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control &&
-            !showingSettings && hub.Paired && !ReceivedSearchBox.IsKeyboardFocusWithin)
+            !showingSettings && hub.Paired && !ReceivedSearchBox.IsKeyboardFocusWithin && !NoteTextBox.IsKeyboardFocusWithin)
         {
             e.Handled = true;
             await SendSmartClipboardAsync();
@@ -604,6 +612,59 @@ public partial class RelayWindow : Window
         ShowBanner("Copy files, a screenshot, or text first.", isError: true);
     }
 
+    void NoteTextBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var hasText = !string.IsNullOrWhiteSpace(NoteTextBox.Text);
+        NotePlaceholder.Visibility = string.IsNullOrEmpty(NoteTextBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        SendNoteButton.IsEnabled = !busy && hasText;
+    }
+
+    async void SendNote_Click(object sender, RoutedEventArgs e) => await SendTypedNoteAsync();
+
+    async Task SendTypedNoteAsync()
+    {
+        if (busy) return;
+        if (!hub.Paired)
+        {
+            ShowBanner("Pair your iPhone before sending a note.", isError: true);
+            return;
+        }
+        var text = NoteTextBox.Text.Trim();
+        if (string.IsNullOrEmpty(text)) return;
+
+        var isUrl = !text.Any(char.IsWhiteSpace) &&
+            Uri.TryCreate(text, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+        var fileName = $"{(isUrl ? "Link" : "Note")}-{DateTime.Now:yyyyMMdd-HHmmss}.txt";
+
+        SetBusy(true);
+        try
+        {
+            await Task.Run(() =>
+            {
+                var tempDir = Directory.CreateTempSubdirectory("RelayNote");
+                var path = Path.Combine(tempDir.FullName, fileName);
+                try
+                {
+                    File.WriteAllText(path, text);
+                    hub.Enqueue(path, "text");
+                }
+                finally { tempDir.Delete(true); }
+            });
+            NoteTextBox.Text = "";
+            ShowBanner($"Queued {fileName} for iPhone.", isError: false);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner(ex.Message, isError: true);
+        }
+        finally
+        {
+            SetBusy(false);
+            RefreshQueue();
+        }
+    }
+
     void SetBusy(bool value)
     {
         busy = value;
@@ -611,6 +672,7 @@ public partial class RelayWindow : Window
         SendFilesButton.IsEnabled = !value;
         SendFolderButton.IsEnabled = !value;
         SendClipboardButton.IsEnabled = !value;
+        SendNoteButton.IsEnabled = !value && !string.IsNullOrWhiteSpace(NoteTextBox.Text);
     }
 
     void ShowBanner(string message, bool isError)
@@ -848,13 +910,13 @@ public partial class RelayWindow : Window
 
     void ForgetIphone_Click(object sender, RoutedEventArgs e)
     {
-        var answer = System.Windows.MessageBox.Show(
-            this,
-            "Revoke this iPhone? Pending files will no longer be available.",
+        var confirmed = StudioDialog.Confirm(
             "Forget iPhone",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning);
-        if (answer == MessageBoxResult.Yes)
+            "Revoke this iPhone? Pending files will no longer be available and you will need to scan a new QR code to pair again.",
+            confirmLabel: "Forget iPhone",
+            cancelLabel: "Cancel",
+            destructive: true);
+        if (confirmed)
         {
             hub.Forget();
             showingSettings = false;

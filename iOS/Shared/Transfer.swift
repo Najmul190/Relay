@@ -172,11 +172,12 @@ final class Transfer {
         defaults.removeObject(forKey: String(key))
     }
 
-    func collect(progress: @escaping (String, Double?) -> Void) async throws -> Int {
+    func collect(progress: @escaping (String, Double?) -> Void) async throws -> [URL] {
         let items = try JSONDecoder().decode([Item].self, from: await call("/queue"))
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
+        var saved: [URL] = []
         for item in items {
             guard UUID(uuidString:item.id) != nil, !item.name.contains("/"), !["",".",".."].contains(item.name),
                   item.size >= 0 else { throw Failure("Invalid file metadata.") }
@@ -202,11 +203,12 @@ final class Transfer {
                 var dest = docs.appendingPathComponent(item.name)
                 if fm.fileExists(atPath: dest.path) { dest = docs.appendingPathComponent(String(item.id.prefix(8))+"-"+item.name) }
                 try fm.moveItem(at:partial,to:dest)
+                saved.append(dest)
                 UserDefaults.standard.set(true,forKey:receipt)
             }
             _ = try await call(path,"DELETE")
             UserDefaults.standard.removeObject(forKey:receipt)
         }
-        return items.count
+        return saved
     }
 }

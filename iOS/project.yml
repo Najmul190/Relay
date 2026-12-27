@@ -5,8 +5,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "4"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "5"
     TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGN_ENTITLEMENTS: Shared/Relay.entitlements
 schemes:
@@ -29,6 +29,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         NSCameraUsageDescription: Scan the pairing code on your PC.
         NSLocalNetworkUsageDescription: Send and receive files directly with your paired PC.
+        NSPhotoLibraryAddUsageDescription: Save received photos and videos to your Photos library.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UIFileSharingEnabled: true

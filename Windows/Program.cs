@@ -141,7 +141,7 @@ static class Program
         }
 
         using var wakeSignal = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
-        using var receiverController = new ReceiverController(hub, ex => System.Windows.Forms.MessageBox.Show(ex.Message, "Relay failed to start"));
+        using var receiverController = new ReceiverController(hub, ex => StudioDialog.Info("Relay failed to start", ex.Message));
 
         var wpfApp = new WpfApp { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
         RelayWindow? window = null;
@@ -232,7 +232,7 @@ static class Program
                 await Task.Run(() =>
                 {
                     try { foreach (var path in dialog.FileNames) hub.Enqueue(path); }
-                    catch (Exception ex) { System.Windows.Forms.MessageBox.Show(ex.Message, "Relay"); }
+                    catch (Exception ex) { StudioDialog.Info("Relay", ex.Message); }
                 });
         });
         menu.Items.Add("Send clipboard", null, (_, _) =>
@@ -273,7 +273,7 @@ static class Program
                     throw new Exception("Copy files, a screenshot, or text first.");
                 }
             }
-            catch (Exception ex) { System.Windows.Forms.MessageBox.Show(ex.Message, "Relay"); }
+            catch (Exception ex) { StudioDialog.Info("Relay", ex.Message); }
         });
         menu.Items.Add(pauseItem);
         menu.Items.Add("Allow Relay through Windows Firewall", null, async (_, _) => await LanFirewall.OfferAccess(automatic: false));

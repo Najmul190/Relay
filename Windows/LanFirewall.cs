@@ -100,26 +100,29 @@ static class LanFirewall
             if (!string.Equals(Path.GetFileName(executable), "Relay.exe", StringComparison.OrdinalIgnoreCase))
             {
                 if (!automatic)
-                    MessageBox.Show("Launch Relay.exe directly to set up its firewall access.", "Relay firewall access");
+                    StudioDialog.Info("Relay firewall access", "Launch Relay.exe directly to set up its firewall access.");
                 return;
             }
             var access = Check(executable);
             if (access != Access.ApprovalRequired)
             {
                 if (!automatic)
-                    MessageBox.Show(access switch
+                    StudioDialog.Info("Relay firewall access", access switch
                     {
                         Access.NoPrivateNetwork => "Connect Windows to a trusted network with a Private profile, then try again.",
                         Access.Blocked => "Windows Firewall has an inbound block that may prevent Relay connections. Ask your Windows administrator to review it.",
                         _ => "Windows Firewall settings already allow this copy of Relay on Private networks. Check the connection from your iPhone."
-                    }, "Relay firewall access");
+                    });
                 return;
             }
 
-            var approval = MessageBox.Show(
-                $"Allow this copy of Relay to receive connections from the local subnet on Private networks?\n\n{executable}\n\nWindows will ask for administrator approval for TCP port {Hub.Port}.",
-                "Relay firewall access", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-            if (approval != DialogResult.Yes)
+            var approved = StudioDialog.Confirm(
+                "Relay firewall access",
+                $"Allow this copy of Relay to receive connections from the local subnet on Private networks? Windows will ask for administrator approval for TCP port {Hub.Port}.",
+                confirmLabel: "Allow access",
+                cancelLabel: "Not now",
+                detail: executable);
+            if (!approved)
                 return;
 
             using var process = Process.Start(CreateAllowCommand(executable))
@@ -134,7 +137,7 @@ static class LanFirewall
         }
         catch (Exception error) when (error is COMException or Win32Exception or InvalidOperationException or RuntimeBinderException)
         {
-            MessageBox.Show(error.Message, "Relay firewall access", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            StudioDialog.Info("Relay firewall access", error.Message);
         }
     }
 }
