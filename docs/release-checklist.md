@@ -11,7 +11,7 @@
 - Follow the [migration guide](windows-migration.md). Check the original and new executable paths, and confirm the new rule uses Private networks, TCP 48731 and the local subnet. Verify that existing pairing, pending deliveries and received files survive.
 - Apply an in-place update, then restore the previous program. Verify that the executable path, firewall rule, startup command, pairing and pending deliveries survive both operations.
 - Sign out and back in with startup enabled. Send from the phone without opening Relay on Windows. Check Explorer integration with a file and a folder.
-- Exercise drag and drop, keyboard navigation, display scaling and Windows high contrast. Cancel an offline delivery and confirm it disappears without affecting the source.
+- Exercise drag and drop, keyboard navigation, display scaling and Windows high contrast. Cancel an offline delivery and confirm it disappears without affecting the source. Cause a file or folder send to fail, restart Relay, then retry after restoring access. Verify the original iPhone is still the destination.
 - Install an update of the currently paired IPA variant. Check system light and dark appearance and large text on the iPhone. Verify Files imports, Photos imports, file preview, sharing and text copy.
 - On SideStore, verify the app and Share Sheet both use the same pairing. On LiveContainer, check Files with Fix File Picker enabled.
 - Test with a small file, a large video, two files with the same name and an empty file. Compare file sizes and SHA-256 checksums after transfer. Disconnect Wi-Fi midway through a large transfer in each direction and verify that selecting the same file or checking deliveries resumes it.
@@ -22,5 +22,4 @@
 
 ## Remaining product work
 
-- Persistent failed history. The Windows window currently supports retrying failed sends while it stays open.
 - Authenticode-signed Windows distribution.

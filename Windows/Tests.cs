@@ -67,6 +67,14 @@ static class Tests
             var selected = PhoneWindows.Select(hub, window);
             if (selectionError != null) throw selectionError;
             if (selected?.Id != other) throw new InvalidOperationException("The selected iPhone should be the only destination.");
+            ExpectMissing(() => hub.Enqueue(Path.Combine(root.FullName, "Missing.txt"), selected));
+            window.RefreshTransfers();
+            var failure = list.Items.Cast<ListViewItem>().Single(row => row.SubItems[1].Text == "Failed");
+            failure.Selected = true;
+            var retry = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Retry selected");
+            if (!retry.Enabled || failure.SubItems[0].Text != "Missing.txt")
+                throw new InvalidOperationException("Expected a failed send with a retry action.");
             window.Close();
         }
         finally { root.Delete(true); }
@@ -74,6 +82,7 @@ static class Tests
 
     public static async Task Run()
     {
+        TestFailedHistory();
         var root=Directory.CreateTempSubdirectory("RelayTest");
         var hub=new Hub(Path.Combine(root.FullName,"profile"),Path.Combine(root.FullName,"inbox"));
         using var receiver=new Receiver(hub,true,ex=>throw ex);
@@ -207,6 +216,80 @@ static class Tests
         Check(hub.DeliveryHistory(10).Length==0 && File.Exists(file));
         receiver.Dispose();
         root.Delete(true);
+    }
+
+    static void ExpectMissing(Action send)
+    {
+        try { send(); }
+        catch (FileNotFoundException) { return; }
+        throw new InvalidOperationException("Sending a missing source should fail.");
+    }
+
+    static void TestFailedHistory()
+    {
+        var root = Directory.CreateTempSubdirectory("RelayFailedSendTest");
+        try
+        {
+            var profile = Path.Combine(root.FullName, "profile");
+            var inbox = Path.Combine(root.FullName, "inbox");
+            var hub = new Hub(profile, inbox);
+            var registry = new PhoneRegistry(profile);
+            var firstId = Hub.Digest(new string('a', 64));
+            var secondId = Hub.Digest(new string('b', 64));
+            if (!registry.Add(firstId) || !registry.Add(secondId))
+                throw new InvalidOperationException("Could not create paired-phone fixtures.");
+            var first = hub.Phones().Single(phone => phone.Id == firstId);
+            var source = Path.Combine(root.FullName, "Document.txt");
+            ExpectMissing(() => hub.Enqueue(source, first));
+            ExpectMissing(() => hub.Enqueue(source, first, "text"));
+
+            var restarted = new Hub(profile, inbox);
+            var failure = restarted.SendFailures(10).Single();
+            if (failure.Source != source || failure.PhoneId != firstId)
+                throw new InvalidOperationException("Failed history should preserve only the original file and recipient.");
+            ExpectMissing(() => restarted.RetryFailure(failure.Id));
+            if (restarted.SendFailures(10).Single().Id != failure.Id)
+                throw new InvalidOperationException("A failed retry should update the original history entry.");
+
+            // A prior process may have stopped before publishing its queue metadata.
+            File.WriteAllText(Path.Combine(restarted.Queue, failure.Id.ToString()), "Partial copy");
+            File.WriteAllText(source, "Original");
+            restarted.Rename(first, "Renamed iPhone");
+            restarted.RetryFailure(failure.Id);
+            var queued = restarted.PendingDeliveries().Single();
+            if (queued.Phone.Id != firstId || queued.Item.Id != failure.Id ||
+                File.ReadAllText(Path.Combine(restarted.Queue, queued.Item.Id.ToString())) != "Original" ||
+                restarted.SendFailures(10).Length != 0)
+                throw new InvalidOperationException("Retry should publish one fresh copy for the original iPhone.");
+
+            // Cover a stop after queue publication but before failed-history cleanup.
+            var storage = new FailedSends(Path.Combine(profile, "failed"));
+            storage.Write(failure);
+            if (restarted.SendFailures(10).Length != 0)
+                throw new InvalidOperationException("A committed send must not appear retryable.");
+            bool duplicateRejected = false;
+            try { restarted.RetryFailure(failure.Id); }
+            catch (InvalidOperationException error) when (error.Message.Contains("already queued")) { duplicateRejected = true; }
+            if (!duplicateRejected || restarted.PendingDeliveries().Length != 1)
+                throw new InvalidOperationException("Retry must not duplicate a committed send.");
+            restarted.CancelDelivery(queued);
+            if (storage.Read(failure.Id) != null)
+                throw new InvalidOperationException("Finishing a send should retire its failed history entry.");
+
+            var missing = Path.Combine(root.FullName, "Missing.txt");
+            ExpectMissing(() => restarted.Enqueue(missing, first));
+            var revoked = restarted.SendFailures(10).Single();
+            restarted.Revoke(first);
+            bool revokedRejected = false;
+            try { restarted.RetryFailure(revoked.Id); }
+            catch (InvalidOperationException error) when (error.Message.Contains("no longer paired")) { revokedRejected = true; }
+            if (!revokedRejected || restarted.PendingDeliveries().Length != 0)
+                throw new InvalidOperationException("Retries must stay blocked after recipient revocation.");
+            restarted.DismissFailure(revoked.Id);
+            if (restarted.SendFailures(10).Length != 0 || !File.Exists(source))
+                throw new InvalidOperationException("Dismissing a failure should only change history.");
+        }
+        finally { root.Delete(true); }
     }
 }
 

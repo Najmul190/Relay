@@ -27,6 +27,26 @@ static class Program
         try { Start(args); }
         catch(Exception e) { MessageBox.Show(e.Message,"Relay"); }
     }
+    static string[] QueueBatch(Hub hub, string[] paths, TrustedPhone recipient)
+    {
+        var errors = new List<string>();
+        foreach (var path in paths)
+        {
+            try { hub.Enqueue(path, recipient); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+            {
+                errors.Add($"{Path.GetFileName(path)}: {error.Message}");
+            }
+        }
+        return errors.ToArray();
+    }
+
+    static void ReportBatchFailures(string[] failures)
+    {
+        if (failures.Length != 0)
+            MessageBox.Show($"{failures.Length} could not be queued. {failures[0]} Open Relay to review failed sends.", "Relay");
+    }
+
     static void Start(string[] args)
     {
         var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Relay");
@@ -40,7 +60,7 @@ static class Program
         {
             var recipient = PhoneWindows.Select(hub);
             if (recipient != null)
-                foreach (var file in args) hub.Enqueue(file, recipient);
+                ReportBatchFailures(QueueBatch(hub, args, recipient));
             return;
         }
         using var mutex=new Mutex(true,measure ? null : @"Local\RelayDesktop",out var first);
@@ -172,7 +192,7 @@ static class Program
             {
                 var recipient = PhoneWindows.Select(hub);
                 if (recipient == null) return;
-                await Task.Run(() => { foreach (var path in paths) hub.Enqueue(path, recipient); });
+                ReportBatchFailures(await Task.Run(() => QueueBatch(hub, paths, recipient)));
             }
             catch (Exception error) { MessageBox.Show(error.Message, "Relay"); }
         }

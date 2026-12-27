@@ -16,6 +16,7 @@ class Hub
     public readonly string Root, Inbox, Queue;
     readonly PhoneRegistry phones;
     readonly string history;
+    readonly FailedSends failedSends;
     public event Action<string>? Received;
     public event Action? QueueChanged;
     public event Action<ReceiveProgress>? Receiving;
@@ -36,6 +37,7 @@ class Hub
         Queue = Directory.CreateDirectory(Path.Combine(root,"queue")).FullName;
         phones = new PhoneRegistry(Root);
         history = Path.Combine(Root, "history");
+        failedSends = new FailedSends(Path.Combine(Root, "failed"));
         identity=new Lazy<X509Certificate2>(()=>OpenIdentity(Path.Combine(root,"identity.pfx")));
     }
     static X509Certificate2 OpenIdentity(string path)
@@ -115,8 +117,10 @@ class Hub
     {
         lock (gate)
         {
-            if (!Directory.Exists(history)) return;
-            foreach (var metadata in Directory.EnumerateFiles(history, "*.json")) File.Delete(metadata);
+            // Drop retry metadata before clearing proof that a delivery was committed.
+            failedSends.Clear();
+            if (Directory.Exists(history))
+                foreach (var metadata in Directory.EnumerateFiles(history, "*.json")) File.Delete(metadata);
         }
         QueueChanged?.Invoke();
     }
@@ -129,6 +133,7 @@ class Hub
             if (!phones.Contains(owner)) return;
             var meta = path + "." + owner + ".json";
             if (!File.Exists(meta)) return;
+            failedSends.Remove(id);
             Directory.CreateDirectory(history);
             File.SetLastWriteTimeUtc(meta, DateTime.UtcNow);
             File.Move(meta, Path.Combine(history, $"{id}.{owner}.{status}.json"), overwrite: true);
@@ -136,47 +141,129 @@ class Hub
         }
         QueueChanged?.Invoke();
     }
-    public void Enqueue(string source, TrustedPhone recipient, string kind = "file")
+    bool WasQueued(Guid id, string owner) =>
+        File.Exists(Path.Combine(Queue, $"{id}.{owner}.json")) ||
+        File.Exists(Path.Combine(history, $"{id}.{owner}.Sent.json")) ||
+        File.Exists(Path.Combine(history, $"{id}.{owner}.Cancelled.json"));
+
+    public FailedSend[] SendFailures(int limit)
     {
-        string owner = recipient.Id;
+        lock (gate)
+            return failedSends.Recent().Where(failure => !WasQueued(failure.Id, failure.PhoneId)).Take(limit).ToArray();
+    }
+
+    public void DismissFailure(Guid id)
+    {
+        WithRetryLock(id, () => { lock (gate) failedSends.Remove(id); });
+        QueueChanged?.Invoke();
+    }
+
+    public void RetryFailure(Guid id)
+    {
+        WithRetryLock(id, () =>
+        {
+            FailedSend failure;
+            TrustedPhone recipient;
+            lock (gate)
+            {
+                failure = failedSends.Read(id) ?? throw new InvalidOperationException("This failed send is no longer in history.");
+                if (WasQueued(id, failure.PhoneId)) throw new InvalidOperationException("This delivery was already queued.");
+                recipient = phones.List().FirstOrDefault(phone => phone.Id == failure.PhoneId)
+                    ?? throw new InvalidOperationException("The original iPhone is no longer paired. Start a new send to choose another device.");
+            }
+            EnqueueAttempt(id, failure.Source, recipient, "file");
+        });
+    }
+
+    static void WithRetryLock(Guid id, Action action)
+    {
+        using var retry = new Mutex(false, @"Local\RelayRetry-" + id.ToString("N"));
+        bool acquired;
+        try { acquired = retry.WaitOne(0); }
+        catch (AbandonedMutexException) { acquired = true; }
+        if (!acquired) throw new InvalidOperationException("A retry is already in progress for this delivery.");
+        try { action(); }
+        finally { retry.ReleaseMutex(); }
+    }
+
+    public void Enqueue(string source, TrustedPhone recipient, string kind = "file") =>
+        EnqueueAttempt(Guid.NewGuid(), Path.GetFullPath(source), recipient, kind);
+
+    void EnqueueAttempt(Guid id, string source, TrustedPhone recipient, string kind)
+    {
+        try { CopyToQueue(id, source, recipient.Id, kind); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // Clipboard sources are temporary. Their contents and paths should
+            // never remain in failed history after the attempt ends.
+            if (kind == "file")
+            {
+                try
+                {
+                    lock (gate)
+                        failedSends.Write(new FailedSend(id, source, recipient.Id, recipient.Name, error.Message, DateTime.UtcNow));
+                }
+                catch (Exception historyError) when (historyError is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException($"{error.Message} Relay could not save this failure to history.", error);
+                }
+                QueueChanged?.Invoke();
+            }
+            throw;
+        }
+
+        // Once the queue metadata is published the delivery has been submitted.
+        // A stale failed entry is hidden by the commit check even if its cleanup
+        // temporarily fails.
+        try { lock (gate) failedSends.Remove(id); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        QueueChanged?.Invoke();
+    }
+
+    void CopyToQueue(Guid id, string source, string owner, string kind)
+    {
         lock (gate)
             if (!phones.Contains(owner)) throw new InvalidOperationException("This iPhone is no longer paired.");
-        var id=Guid.NewGuid();
-        var dst=Path.Combine(Queue,id.ToString());
+        var dst = Path.Combine(Queue, id.ToString());
         try
         {
+            // A process interrupted before publishing queue metadata may have
+            // left a payload with this attempt ID. Rebuild it from the source.
+            File.Delete(dst + ".tmp");
+            File.Delete(dst);
             // Large copies must not block authentication, tray actions or incoming files.
-            if(Directory.Exists(source))
+            if (Directory.Exists(source))
             {
-                source=Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
-                if (Inside(source,Root) || Inside(Root,source))
+                source = Path.TrimEndingDirectorySeparator(source);
+                if (Inside(source, Root) || Inside(Root, source))
                     throw new InvalidOperationException("Select a folder separate from Relay's app data.");
-                using var archive=System.IO.Compression.ZipFile.Open(dst,System.IO.Compression.ZipArchiveMode.Create);
-                AddFolder(archive,new DirectoryInfo(source),"");
-                source+=".zip";
+                using var archive = System.IO.Compression.ZipFile.Open(dst, System.IO.Compression.ZipArchiveMode.Create);
+                AddFolder(archive, new DirectoryInfo(source), "");
+                source += ".zip";
             }
             else
             {
-                if(Inside(Root,Path.GetFullPath(source))) throw new InvalidOperationException("Relay app data is private.");
-                File.Copy(source,dst);
+                if (Inside(Root, source)) throw new InvalidOperationException("Relay app data is private.");
+                File.Copy(source, dst);
             }
             using var payload = File.OpenRead(dst);
-            var item=new Item(id,Path.GetFileName(source),payload.Length,kind,Convert.ToHexString(SHA256.HashData(payload)));
+            var item = new Item(id, Path.GetFileName(source), payload.Length, kind, Convert.ToHexString(SHA256.HashData(payload)));
             payload.Close();
-            File.WriteAllText(dst+".tmp",JsonSerializer.Serialize(item));
-            lock(gate)
+            File.WriteAllText(dst + ".tmp", JsonSerializer.Serialize(item));
+            lock (gate)
             {
                 if (!phones.Contains(owner)) throw new InvalidOperationException("This iPhone was removed while preparing the delivery.");
-                File.Move(dst+".tmp",dst+"."+owner+".json");
+                File.Move(dst + ".tmp", dst + "." + owner + ".json");
             }
         }
         catch
         {
-            File.Delete(dst+".tmp");
-            File.Delete(dst);
+            try { File.Delete(dst + ".tmp"); File.Delete(dst); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             throw;
         }
-        QueueChanged?.Invoke();
     }
     static bool Inside(string parent,string path)
     {

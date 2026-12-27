@@ -13,7 +13,7 @@ sealed class PhoneRegistry(string root)
     readonly string devices = Path.Combine(root, "phones");
     readonly string revoked = Path.Combine(root, "revoked-phones");
 
-    static bool ValidId(string id) => Regex.IsMatch(id, @"\A[0-9A-F]{64}\z");
+    internal static bool ValidId(string? id) => id is { Length: 64 } && Regex.IsMatch(id, @"\A[0-9A-F]{64}\z");
 
     static string ReadLabel(string path)
     {
