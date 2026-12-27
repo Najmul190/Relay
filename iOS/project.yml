@@ -22,7 +22,7 @@ targets:
   Relay:
     type: application
     platform: iOS
-    sources: [App, Shared/Transfer.swift, Shared/LocalDiscovery.swift]
+    sources: [App, Shared/Transfer.swift, Shared/LocalDiscovery.swift, Shared/UploadFileProvider.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile
@@ -47,7 +47,7 @@ targets:
   Send:
     type: app-extension
     platform: iOS
-    sources: [Share, Shared/Transfer.swift, Shared/LocalDiscovery.swift]
+    sources: [Share, Shared/Transfer.swift, Shared/LocalDiscovery.swift, Shared/UploadFileProvider.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile.send

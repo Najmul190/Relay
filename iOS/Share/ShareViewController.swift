@@ -82,15 +82,8 @@ final class ShareViewController: UIViewController {
         guard let type = provider.registeredTypeIdentifiers.first(where:{ $0 != UTType.fileURL.identifier }) ?? provider.registeredTypeIdentifiers.first else {
             throw Failure("Unsupported file type.")
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier:type) { url,error in
-                do {
-                    guard let url else { throw error ?? Failure("Cannot read shared file.") }
-                    let dest = dir.appendingPathComponent(url.lastPathComponent)
-                    try FileManager.default.copyItem(at:url,to:dest)
-                    continuation.resume(returning:dest)
-                } catch { continuation.resume(throwing:error) }
-            }
+        return try await stageUploadFile(from: provider, type: type, in: dir, missingFileMessage: "Cannot read shared file.") {
+            $0.lastPathComponent
         }
     }
 }

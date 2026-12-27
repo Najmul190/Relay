@@ -51,20 +51,13 @@ func stageMedia(_ provider: NSItemProvider, in folder: URL) async throws -> URL 
     guard let type = provider.registeredContentTypes.first(where: {
         $0.conforms(to: .image) || $0.conforms(to: .movie)
     }) else { throw Failure("This photo or video format isn't available. Try Send files.") }
-    return try await withCheckedThrowingContinuation { continuation in
-        provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { source, error in
-            do {
-                guard let source else { throw error ?? Failure("Photos couldn’t supply the selected item.") }
-                var name = source.lastPathComponent
-                if let suggestion = provider.suggestedName, !suggestion.isEmpty,
-                   !suggestion.contains("/"), !suggestion.contains(":"), ![".", ".."].contains(suggestion) {
-                    let ext = source.pathExtension
-                    name = ext.isEmpty || suggestion.lowercased().hasSuffix("."+ext.lowercased()) ? suggestion : suggestion+"."+ext
-                }
-                let dest = folder.appendingPathComponent(name)
-                try FileManager.default.copyItem(at: source, to: dest)
-                continuation.resume(returning: dest)
-            } catch { continuation.resume(throwing: error) }
+    let suggestedName = provider.suggestedName
+    return try await stageUploadFile(from: provider, type: type.identifier, in: folder,
+                                     missingFileMessage: "Photos couldn’t supply the selected item.") { source in
+        if let name = suggestedName, !name.isEmpty, !name.contains("/"), !name.contains(":"), ![".", ".."].contains(name) {
+            let ext = source.pathExtension
+            return ext.isEmpty || name.lowercased().hasSuffix("." + ext.lowercased()) ? name : name + "." + ext
         }
+        return source.lastPathComponent
     }
 }
