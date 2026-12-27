@@ -58,8 +58,19 @@ jobs:
           dotnet publish Windows/Relay.csproj -c Release --no-build -o dist/Relay
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path dist/Relay/* -DestinationPath dist/Relay-Windows.zip
+          Copy-Item -LiteralPath Windows/Update-RelayInstallation.ps1 -Destination dist/
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath dist/Relay-Windows.zip).Hash
+          "$hash  Relay-Windows.zip" | Set-Content -LiteralPath dist/Relay-Windows.zip.sha256 -Encoding ascii
+          Write-Host "::notice::Relay-Windows.zip SHA-256 $hash"
+          "Relay-Windows.zip SHA-256 $hash" | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Test in-place update and rollback
+        shell: powershell
+        run: .\Windows\Test-RelayUpdater.ps1 -PackagePath dist/Relay-Windows.zip
       - uses: actions/upload-artifact@v6
         with:
           name: Relay-Windows
-          path: dist/Relay-Windows.zip
+          path: |
+            dist/Relay-Windows.zip
+            dist/Relay-Windows.zip.sha256
+            dist/Update-RelayInstallation.ps1
           if-no-files-found: error

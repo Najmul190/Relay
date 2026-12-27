@@ -51,7 +51,47 @@ the original executable. Restore the integration settings from that tray if you
 use them. Disable the new rule while using the original executable. Leave the
 Relay profile and inbox in place throughout.
 
-For future updates, stage the new package first. Quit Relay and back up the
-current program files before swapping in the entire new publish directory at the
-same executable path. Restart and repeat the transfer checks. Keeping that path
-lets the existing startup commands and firewall rule continue to apply.
+### Apply a Windows update at the same path
+
+1. Download the Windows artifact from the intended successful GitHub Actions run.
+   Extract the outer artifact into a directory outside the installed program.
+   Keep `Relay-Windows.zip` and `Update-RelayInstallation.ps1` together there.
+2. Get the expected SHA-256 for the **inner** `Relay-Windows.zip` from that run's
+   summary. The artifact also includes a checksum file for reference. Use the
+   trusted Actions summary to verify the package.
+3. Finish any transfers and quit Relay. Open PowerShell in the artifact directory
+   under your usual Windows account. Substitute the actual physical installation
+   path and the expected hash.
+
+   ```powershell
+   .\Update-RelayInstallation.ps1 `
+       -InstallDirectory "$env:LOCALAPPDATA\Programs\Relay" `
+       -PackagePath .\Relay-Windows.zip `
+       -ExpectedSha256 '<64-character SHA-256 from the run summary>'
+   ```
+
+   Add `-WhatIf` to preview the target and source paths. The updater verifies
+   the ZIP during the update, stages a complete copy and retains the previous
+   program in a sibling directory ending in `.previous`. Later updates keep
+   older backups as `.backup-*`. A signed installation requires a replacement
+   signed by the same certificate.
+
+4. Start Relay from the same executable path and test both transfer directions.
+   Keeping the path lets the existing startup commands and firewall rule
+   continue to apply.
+
+### Restore the previous program
+
+Quit Relay and run the following from outside the install directory. This also
+recovers the executable path if the computer shut down between the two directory
+renames. If a current program exists, the script retains it in a sibling
+directory ending in `.replaced-*`.
+
+```powershell
+.\Update-RelayInstallation.ps1 -InstallDirectory "$env:LOCALAPPDATA\Programs\Relay" -Rollback
+```
+
+The updater leaves the profile, inbox, firewall and startup settings in place.
+Windows preview packages are unsigned. If PowerShell policy prevents the helper
+from running, follow your organization's policy and use a manual program-folder
+backup and swap at the same executable path.
