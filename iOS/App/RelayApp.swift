@@ -20,6 +20,8 @@ struct Home: View {
     }
     @State private var picker: Picker?
     @State private var task: Task<Void, Never>?
+    @State private var checkingDeliveries = false
+    @State private var pendingForegroundPickup = false
     @State private var canCancel = true
     @State private var latestProgress: TransferProgress?
     @State private var checkingFile = false
@@ -30,6 +32,7 @@ struct Home: View {
     @State private var settings = false
     @State private var confirmRemoval = false
     private var busy: Bool { task != nil }
+    private var canCheckDeliveries: Bool { phase == .active && picker == nil && !scanning && !settings && !busy }
     private let accent = Color.teal
     @State private var message = ""
     @State private var files: [ReceivedFile] = []
@@ -38,15 +41,17 @@ struct Home: View {
     func refresh() {
         files = ReceivedFile.list(in: docs)
     }
-    func run(cancellable: Bool = true, _ action: @escaping () async throws -> String) {
+    func run(cancellable: Bool = true, collecting: Bool = false, _ action: @escaping () async throws -> String) {
         guard !busy else { return }
         canCancel = cancellable
+        checkingDeliveries = collecting
         failed = false
         latestProgress = nil
         message = "Connecting…"
         task = Task { @MainActor in
             defer {
                 task = nil
+                checkingDeliveries = false
                 latestProgress = nil
                 hasPendingPairing = (try? Peer.pendingPairing()) != nil
                 refresh()
@@ -154,13 +159,32 @@ struct Home: View {
             return "Sent \(providers.count) to PC"
         }
     }
-    func collect() {
-        guard picker == nil && !scanning && !settings && !busy else { return }
+    private func requestForegroundPickup() {
+        guard !host.isEmpty, !checkingDeliveries else { return }
+        if canCheckDeliveries {
+            collect(preserveEmptyResult: pendingForegroundPickup)
+        } else {
+            pendingForegroundPickup = true
+        }
+    }
+
+    func collect() { collect(preserveEmptyResult: false) }
+
+    private func collect(preserveEmptyResult: Bool) {
+        guard canCheckDeliveries else { return }
+        pendingForegroundPickup = false
         refresh()
         guard !host.isEmpty else { return }
-        run {
+        let previousMessage = message
+        let previousFailure = failed
+        run(collecting: true) {
             let client = try await connectedPC()
-            return try await collectDeliveries(using: client)
+            let result = try await collectDeliveries(using: client, emptyMessage: preserveEmptyResult ? "" : "Up to date")
+            if result.isEmpty {
+                failed = previousFailure
+                return previousMessage
+            }
+            return result
         }
     }
 
@@ -268,8 +292,11 @@ struct Home: View {
                 collect()
                 await task?.value
             }
-            .onAppear { collect() }
-            .onChange(of: phase) { _, state in if state == .active { collect() } }
+            .onAppear { refresh() }
+            .onChange(of: phase, initial: true) { _, state in if state == .active { requestForegroundPickup() } }
+            .onChange(of: canCheckDeliveries) { _, ready in
+                if ready && pendingForegroundPickup { collect(preserveEmptyResult: true) }
+            }
             .quickLookPreview($preview)
             .sheet(item: $receivedLink, content: webLinkSheet)
             .sheet(isPresented: $settings) { connectionSettings }
@@ -526,6 +553,7 @@ struct Home: View {
                 try? FileManager.default.removeItem(at: pending)
             }
             host = ""
+            pendingForegroundPickup = false
             addressDraft = ""
             failed = false
             message = "PC removed"
@@ -537,7 +565,7 @@ struct Home: View {
     }
 
     private func pairAndCollect(_ pair: @escaping () async throws -> Transfer) {
-        run(cancellable: false) {
+        run(cancellable: false, collecting: true) {
             let client = try await pair()
             host = client.peer.host
             addressDraft = host
