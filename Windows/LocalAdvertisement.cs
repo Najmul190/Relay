@@ -26,30 +26,13 @@ sealed class LocalAdvertisement(SynchronizationContext ui) : IDisposable
 
     void Refresh()
     {
-        var current = new HashSet<(uint Interface, IPAddress Address)>();
-        if (enabled)
+        HashSet<(uint Interface, IPAddress Address)> current;
+        try { current = enabled ? Bindings().ToHashSet() : []; }
+        catch (NetworkInformationException)
         {
-            try
-            {
-                foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
-                {
-                    if (adapter.OperationalStatus != OperationalStatus.Up || !adapter.Supports(NetworkInterfaceComponent.IPv4))
-                        continue;
-                    var properties = adapter.GetIPProperties();
-                    var ipv4 = properties.GetIPv4Properties();
-                    if (ipv4 == null) continue;
-                    foreach (var entry in properties.UnicastAddresses)
-                        if (entry.Address.AddressFamily == AddressFamily.InterNetwork &&
-                            Hub.IsLocalAddress(entry.Address) && !IPAddress.IsLoopback(entry.Address))
-                            current.Add(((uint)ipv4.Index, entry.Address));
-                }
-            }
-            catch (NetworkInformationException)
-            {
-                // Network configuration may be changing. The next address
-                // event retries and direct address entry stays available.
-                return;
-            }
+            // The network may be changing. The next address event retries
+            // and direct address entry stays available.
+            return;
         }
         foreach (var binding in active.Keys.Except(current).ToArray())
         {
@@ -61,11 +44,41 @@ sealed class LocalAdvertisement(SynchronizationContext ui) : IDisposable
         {
             var lifetime = new CancellationTokenSource();
             active.Add(binding, lifetime);
-            _ = Publish(binding.Interface, binding.Address, lifetime.Token);
+            _ = PublishBinding(binding, lifetime);
         }
     }
 
-    async Task Publish(uint index, IPAddress address, CancellationToken lifetime)
+    static IEnumerable<(uint Interface, IPAddress Address)> Bindings()
+    {
+        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != OperationalStatus.Up || !adapter.Supports(NetworkInterfaceComponent.IPv4))
+                continue;
+            var properties = adapter.GetIPProperties();
+            var ipv4 = properties.GetIPv4Properties();
+            if (ipv4 == null) continue;
+            foreach (var entry in properties.UnicastAddresses)
+                if (entry.Address.AddressFamily == AddressFamily.InterNetwork &&
+                    Hub.IsLocalAddress(entry.Address) && !IPAddress.IsLoopback(entry.Address))
+                    yield return ((uint)ipv4.Index, entry.Address);
+        }
+    }
+
+    async Task PublishBinding((uint Interface, IPAddress Address) binding, CancellationTokenSource lifetime)
+    {
+        try { await Publish(binding.Interface, binding.Address, lifetime.Token); }
+        finally
+        {
+            ui.Post(_ =>
+            {
+                if (active.GetValueOrDefault(binding) != lifetime) return;
+                active.Remove(binding);
+                lifetime.Dispose();
+            }, null);
+        }
+    }
+
+    async Task<(int Register, int? Remove)> Publish(uint index, IPAddress address, CancellationToken lifetime)
     {
         nint instance = 0;
         nint registered = 0;
@@ -76,11 +89,11 @@ sealed class LocalAdvertisement(SynchronizationContext ui) : IDisposable
             string label = ServiceLabel(name, index, address);
             instance = Construct(label + "." + ServiceType, label + ".local",
                 ref ipv4, 0, Hub.Port, 0, 0, 0, 0, 0);
-            if (instance == 0) return;
+            if (instance == 0) return (-1, null);
 
             var registration = await ChangeRegistration(index, instance, remove: false).ConfigureAwait(false);
             registered = registration.Instance;
-            if (registration.Status != 0) return;
+            if (registration.Status != 0) return (registration.Status, null);
             try { await Task.Delay(Timeout.Infinite, lifetime).ConfigureAwait(false); }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
 
@@ -88,16 +101,33 @@ sealed class LocalAdvertisement(SynchronizationContext ui) : IDisposable
                 .ConfigureAwait(false);
             if (removal.Instance != 0 && removal.Instance != instance && removal.Instance != registered)
                 Free(removal.Instance);
+            return (registration.Status, removal.Status);
         }
         catch (EntryPointNotFoundException)
         {
             // Direct transfer remains available on Windows without DNS-SD.
+            return (-2, null);
         }
         finally
         {
             if (registered != 0 && registered != instance) Free(registered);
             if (instance != 0) Free(instance);
         }
+    }
+
+    internal static async Task<string> CheckRegistration()
+    {
+        var binding = Bindings().FirstOrDefault();
+        if (binding.Address == null) return "Bonjour registration skipped: no active private IPv4 interface.";
+        using var advertisement = new LocalAdvertisement(new SynchronizationContext());
+        try
+        {
+            var result = await advertisement.Publish(binding.Interface, binding.Address,
+                new CancellationToken(canceled: true)).WaitAsync(TimeSpan.FromSeconds(8));
+            return result is (0, 0) ? "Windows DNS-SD registration and removal passed."
+                : $"Windows DNS-SD registration not verified. Register status {result.Register}, removal status {result.Remove}.";
+        }
+        catch (TimeoutException) { return "Windows DNS-SD registration not verified. Native callback timed out."; }
     }
 
     // Distinct A records allow a machine with Ethernet and Wi-Fi to advertise

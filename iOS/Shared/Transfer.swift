@@ -199,6 +199,10 @@ final class Transfer {
 
     private static func confirmPairing(_ peer: Peer) async throws {
         _ = try await Transfer(peer).call("/queue")
+        try finishPairing(peer)
+    }
+
+    private static func finishPairing(_ peer: Peer) throws {
         try peer.save()
         if let pending = try? Peer.pendingPairingURL() {
             try? FileManager.default.removeItem(at: pending)
@@ -206,7 +210,8 @@ final class Transfer {
     }
 
     static func recoverPairing() async throws {
-        try await confirmPairing(Peer.pendingPairing())
+        let client = try await connect(Peer.pendingPairing())
+        try finishPairing(client.peer)
     }
 
     func call(_ path: String, _ method: String = "GET", headers: [String:String] = [:],
@@ -232,7 +237,9 @@ final class Transfer {
             switch error.code {
             case .timedOut, .cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost:
                 throw TransferResponse.interrupted("Couldn’t reach \(peer.host):48731 (\(error.errorCode)). Check Local Network access for \(app), Wi-Fi, the PC address and Windows Firewall.")
-            case .cancelled, .serverCertificateUntrusted, .secureConnectionFailed, .userCancelledAuthentication:
+            case .cancelled, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+                 .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+                 .secureConnectionFailed, .userCancelledAuthentication:
                 throw TransferResponse.identityMismatch("Couldn’t verify the PC at \(peer.host). Check its address and the existing pairing.")
             default: throw error
             }

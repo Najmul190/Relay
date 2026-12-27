@@ -17,6 +17,11 @@ static class Program
     static void Main(string[] args)
     {
         if(args.Contains("--test")) { Tests.Run().GetAwaiter().GetResult(); return; }
+        if (args is ["--test-discovery", var resultPath])
+        {
+            File.WriteAllText(resultPath, LocalAdvertisement.CheckRegistration().GetAwaiter().GetResult());
+            return;
+        }
         ApplicationConfiguration.Initialize();
         if (args is ["--test-ui", ..]) { Tests.Window(args.Skip(1).FirstOrDefault()); return; }
         try { Start(args); }

@@ -22,6 +22,14 @@ jobs:
         run: dotnet build Windows/Relay.csproj -c Release
       - name: Test transfers
         run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test
+      - name: Check native DNS-SD registration
+        shell: pwsh
+        run: |
+          dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test-discovery relay-discovery.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $result = Get-Content relay-discovery.txt
+          Write-Host "::notice::$result"
+          $result | Add-Content $env:GITHUB_STEP_SUMMARY
       - name: Smoke-test the transfer window
         run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test-ui Relay-Windows.png
       - uses: actions/upload-artifact@v6
