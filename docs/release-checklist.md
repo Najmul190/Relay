@@ -31,6 +31,7 @@
 - Send twice from separate SideStore Share Sheet sessions after a PC address change. Verify that the second send still works with multicast discovery unavailable after the first send has found the new address.
 
 - Pair two phones and name them. Use the transfer window, the tray and Explorer to verify that a send goes only to the selected iPhone. Change one phone to Send to PC only and verify its queue pauses while uploads still work. Restore receiving and check that queued items arrive. Change the other phone to Receive from PC only and check that sending from the app and Share Sheet gives a permissions message. Remove a phone with a file still queued for it. Save a local copy from the Undelivered row, open the saved file, then discard the staged copy. Verify that the other iPhone stays paired and keeps its own queue.
+- Upload two files with the same name from two iPhones. Verify that the Windows progress display identifies the sending phone, and that progress stays visible for the remaining upload when the first one finishes.
 
 ## Remaining product work
 

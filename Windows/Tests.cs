@@ -28,10 +28,21 @@ static class Tests
                 list.Items[1].SubItems[1].Text != "Received")
                 throw new InvalidOperationException("Expected the transfer window to display a pending and a received file.");
             var progress = window.Controls[0].Controls.OfType<ProgressBar>().Single();
-            window.ShowReceiveProgress(new ReceiveProgress("Incoming.txt", 5, 10, 1));
+            // Transfer IDs are scoped to a phone, and filenames can also match.
+            var uploadId = Guid.NewGuid();
+            var firstTransfer = new IncomingTransfer(hub.Phones().Single().Id, uploadId);
+            var secondTransfer = new IncomingTransfer(Hub.Digest(new string('b', 64)), uploadId);
+            window.ShowReceiveProgress(new ReceiveProgress(firstTransfer, "Incoming.txt", 5, 10, 1));
             if (!progress.Visible || progress.Value != 50)
                 throw new InvalidOperationException("The window should display active receive progress.");
-            window.ShowReceived("Incoming.txt");
+            window.ShowReceiveProgress(new ReceiveProgress(secondTransfer, "Incoming.txt", 10, 10, 1));
+            if (progress.Value != 100 || !window.Controls[0].Controls.OfType<Label>()
+                .Any(label => label.Text.Contains("2 active")))
+                throw new InvalidOperationException("The window should surface the latest upload and the active transfer count.");
+            window.ShowReceived(new ReceivedFile(secondTransfer, "Incoming (2).txt"));
+            if (!progress.Visible || progress.Value != 50)
+                throw new InvalidOperationException("Finishing one upload should reveal the other phone's progress.");
+            window.ShowReceived(new ReceivedFile(firstTransfer, "Incoming.txt"));
             if (progress.Visible) throw new InvalidOperationException("The progress bar should hide after delivery.");
             if (screenshot != null) Capture(window, screenshot);
             var reveal = window.Controls[0].Controls.OfType<FlowLayoutPanel>()

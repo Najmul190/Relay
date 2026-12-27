@@ -9,7 +9,9 @@ record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null)
 record PendingDelivery(Item Item, TrustedPhone Phone);
 record UndeliveredCopy(Item Item, string FormerOwner, DateTime QueuedUtc);
 record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc, string PhoneName);
-record ReceiveProgress(string Name, long Completed, long Total, double BytesPerSecond);
+readonly record struct IncomingTransfer(string OwnerId, Guid UploadId);
+record ReceiveProgress(IncomingTransfer Transfer, string Name, long Completed, long Total, double BytesPerSecond);
+record ReceivedFile(IncomingTransfer Transfer, string Name);
 class Hub
 {
     public const int Port = 48731;
@@ -18,7 +20,7 @@ class Hub
     readonly PhoneRegistry phones;
     readonly string history;
     readonly FailedSends failedSends;
-    public event Action<string>? Received;
+    public event Action<ReceivedFile>? Received;
     public event Action? QueueChanged;
     public event Action<ReceiveProgress>? Receiving;
     readonly object gate = new();
@@ -592,7 +594,8 @@ class Hub
                 if (Receiving is { } report)
                 {
                     var seconds = Math.Max(0.001, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds);
-                    report(new ReceiveProgress(name, file.Length, size, (file.Length - offset) / seconds));
+                    report(new ReceiveProgress(new IncomingTransfer(owner, id), name, file.Length, size,
+                        (file.Length - offset) / seconds));
                 }
                 if(file.Length!=size) return Results.Ok();
                 file.Flush(flushToDisk: true);
@@ -622,7 +625,7 @@ class Hub
                     }
                     using (var receipt = File.Create(path + ".done")) receipt.Flush(flushToDisk: true);
                     File.Delete(path + ".commit");
-                    Received?.Invoke(filename);
+                    Received?.Invoke(new ReceivedFile(new IncomingTransfer(owner, id), filename));
                     break;
                 }
             }

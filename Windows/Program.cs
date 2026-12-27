@@ -70,10 +70,10 @@ static class Program
                 advertisement.SetEnabled(hub.HasPairedPhones());
                 transfers?.RefreshTransfers();
             }, null);
-            hub.Received += name => ui.Post(_ =>
+            hub.Received += file => ui.Post(_ =>
             {
-                tray.ShowBalloonTip(2500, "Saved to Downloads · Relay", name, ToolTipIcon.Info);
-                transfers?.ShowReceived(name);
+                tray.ShowBalloonTip(2500, "Saved to Downloads · Relay", file.Name, ToolTipIcon.Info);
+                transfers?.ShowReceived(file);
             }, null);
         }
         tray.BalloonTipClicked+=(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true});

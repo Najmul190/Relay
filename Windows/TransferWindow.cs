@@ -4,14 +4,15 @@ using System.Runtime.InteropServices;
 sealed class TransferWindow : Form
 {
     enum TransferFilter { All, Pending, Received, History }
+    sealed record ReceiveSample(ReceiveProgress Progress, long UpdatedAt);
 
     readonly Hub hub;
     readonly Label connection = new() { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
     readonly Label feedback = new() { AutoSize = true, MaximumSize = new Size(600, 0) };
     readonly Label incoming = new() { AutoSize = true, MaximumSize = new Size(640, 0), Visible = false };
     readonly ProgressBar receiveBar = new() { Dock = DockStyle.Top, Maximum = 100, Visible = false };
-    readonly System.Windows.Forms.Timer staleProgress = new() { Interval = 25000 };
-    bool hasReceiveProgress;
+    readonly System.Windows.Forms.Timer staleProgress = new() { Interval = 1000 };
+    readonly Dictionary<IncomingTransfer, ReceiveSample> receiving = new();
     readonly ListView transfers = new()
     {
         View = View.Details, Dock = DockStyle.Fill, FullRowSelect = true,
@@ -200,9 +201,8 @@ sealed class TransferWindow : Form
         Shown += (_, _) => { ApplyTheme(); ResizeColumns(); };
         staleProgress.Tick += (_, _) =>
         {
-            staleProgress.Stop();
-            receiveBar.Visible = false;
-            incoming.Text = "Transfer paused. Select the same file on your iPhone to resume.";
+            if (!RenderReceiveProgress())
+                incoming.Text = "Transfer paused. Select the same file on your iPhone to resume.";
         };
         FormClosed += (_, _) => { staleProgress.Dispose(); title.Font.Dispose(); };
     }
@@ -283,32 +283,55 @@ sealed class TransferWindow : Form
     public void ShowReceiveProgress(ReceiveProgress progress)
     {
         if (IsDisposed) return;
-        hasReceiveProgress = true;
+        receiving[progress.Transfer] = new ReceiveSample(progress, Stopwatch.GetTimestamp());
+        if (!staleProgress.Enabled) staleProgress.Start();
+        RenderReceiveProgress();
+    }
+
+    bool RenderReceiveProgress()
+    {
+        var now = Stopwatch.GetTimestamp();
+        // Dictionary.Remove keeps enumeration valid on .NET 8.
+        foreach (var (transfer, sample) in receiving)
+            if (Stopwatch.GetElapsedTime(sample.UpdatedAt, now) >= TimeSpan.FromSeconds(25))
+                receiving.Remove(transfer);
+
+        var active = receiving.Values.MaxBy(sample => sample.UpdatedAt);
+        if (active == null)
+        {
+            staleProgress.Stop();
+            receiveBar.Visible = false;
+            return false;
+        }
+
+        var progress = active.Progress;
+        var phone = devices.FirstOrDefault(device => device.Id == progress.Transfer.OwnerId);
+        var name = phone == null ? progress.Name : $"{progress.Name} from {phone.Name}";
+        var activity = receiving.Count > 1 ? $" · {receiving.Count} active" : "";
         incoming.Visible = receiveBar.Visible = true;
         receiveBar.Value = progress.Total == 0 ? 100 : Math.Clamp((int)(100d * progress.Completed / progress.Total), 0, 100);
         if (progress.Completed == progress.Total)
         {
-            incoming.Text = $"Saving {progress.Name}…";
+            incoming.Text = $"Saving {name}…{activity}";
         }
         else
         {
             var rate = $"{progress.BytesPerSecond / 1048576:N1} MB/s";
             var remaining = (progress.Total - progress.Completed) / Math.Max(1, progress.BytesPerSecond);
             var eta = remaining <= 36000 ? $" · about {TimeSpan.FromSeconds(remaining):h\\:mm\\:ss} left" : "";
-            incoming.Text = $"Receiving {progress.Name} · {receiveBar.Value}% · {rate}{eta}";
+            incoming.Text = $"Receiving {name} · {receiveBar.Value}% · {rate}{eta}{activity}";
         }
-        staleProgress.Stop();
-        staleProgress.Start();
+        return true;
     }
 
-    public void ShowReceived(string name)
+    public void ShowReceived(ReceivedFile file)
     {
         if (IsDisposed) return;
-        if (hasReceiveProgress)
+        receiving.Remove(file.Transfer);
+        if (!RenderReceiveProgress())
         {
-            staleProgress.Stop();
-            receiveBar.Visible = false;
-            incoming.Text = $"Received {name}";
+            incoming.Visible = true;
+            incoming.Text = $"Received {file.Name}";
         }
         RefreshTransfers();
     }
