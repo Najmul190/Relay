@@ -192,7 +192,17 @@ sealed class TransferWindow : Form
         {
             if (MessageBox.Show(this, "Clear all sent, cancelled and failed entries? Original files, received files and pending deliveries stay in place.",
                 "Clear history", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            try { hub.ClearHistory(); feedback.Text = "History cleared."; RefreshTransfers(); }
+            try
+            {
+                int retained = hub.ClearHistory();
+                feedback.Text = retained switch
+                {
+                    0 => "History cleared.",
+                    1 => "Kept one delivery record. Relay still needs it to clean up its staged copy.",
+                    _ => $"Kept {retained} delivery records. Relay still needs them to clean up their staged copies."
+                };
+                RefreshTransfers();
+            }
             catch (Exception error) { feedback.Text = error.Message; }
         };
         retry.Click += async (_, _) =>

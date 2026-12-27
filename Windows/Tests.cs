@@ -1039,14 +1039,21 @@ static class Tests
             try
             {
                 using (File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
                     hub.RecoverFinishedDeliveries();
-                if (File.Exists(sent) || File.Exists(cancelled) || !File.Exists(locked))
-                    throw new InvalidOperationException("Startup should reclaim finished copies and leave a locked copy for retry.");
+                    if (File.Exists(sent) || File.Exists(cancelled) || !File.Exists(locked) || Directory.GetFiles(history).Length != 6)
+                        throw new InvalidOperationException("Startup should reclaim finished copies and leave a locked copy and all receipts.");
+
+                    var late = Stage("Cancelled");
+                    if (hub.ClearHistory() != 2 || File.Exists(late) || Directory.GetFiles(history).Length != 2 ||
+                        !File.Exists(Path.Combine(history, $"{Path.GetFileName(locked)}.{owner}.Sent.json")))
+                        throw new InvalidOperationException("Clear History should remove finished copies it can reclaim and keep the receipts it still needs.");
+                }
                 hub.RecoverFinishedDeliveries();
                 if (File.Exists(locked) || new[] { pending, preparing, corrupt, wrongSize }
                     .Any(path => File.ReadAllText(path) != "Original content") || File.ReadAllText(source) != "Original content" ||
-                    Directory.GetFiles(history).Length != 6)
-                    throw new InvalidOperationException("Cleanup should retry unlocked files and preserve receipts, originals, and uncertain copies.");
+                    !File.Exists(pending + $".{owner}.json") || hub.ClearHistory() != 1 || Directory.GetFiles(history).Length != 1)
+                    throw new InvalidOperationException("A later cleanup should remove the unlocked copy while preserving pending, original, and uncertain files.");
             }
             finally
             {

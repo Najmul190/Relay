@@ -248,18 +248,14 @@ class Hub
                         Directory.EnumerateFiles(Queue, $"{id}.*.json").Any()) continue;
                     foreach (var record in new DirectoryInfo(history).EnumerateFiles($"{id}.*.json"))
                     {
-                        var parts = record.Name.Split('.');
-                        if (parts.Length != 4 || !PhoneRegistry.ValidId(parts[1]) ||
-                            parts[2] is not ("Sent" or "Cancelled") || record.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                        var item = JsonSerializer.Deserialize<Item>(File.ReadAllText(record.FullName));
-                        if (item?.Id == id && item.Size == payload.Length)
+                        if (ReadFinishedRecord(record, id)?.Size == payload.Length)
                         {
                             DeleteStagedPayload(payload.FullName);
                             break;
                         }
                     }
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
                     // Keep uncertain or locked copies, and continue with other deliveries.
                 }
@@ -267,6 +263,23 @@ class Hub
         }
     }
 
+    static Guid? FinishedRecordId(FileInfo record)
+    {
+        var parts = record.Name.Split('.');
+        return parts.Length == 4 && Guid.TryParseExact(parts[0], "D", out var id) &&
+            PhoneRegistry.ValidId(parts[1]) && parts[2] is ("Sent" or "Cancelled") ? id : null;
+    }
+
+    static Item? ReadFinishedRecord(FileInfo record, Guid id)
+    {
+        if (FinishedRecordId(record) != id || record.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+        try
+        {
+            var item = JsonSerializer.Deserialize<Item>(File.ReadAllText(record.FullName));
+            return item is { Size: >= 0 } && item.Id == id ? item : null;
+        }
+        catch (JsonException) { return null; }
+    }
 
     public DeliveryRecord[] DeliveryHistory(int limit, Func<string, bool>? matchesName = null)
     {
@@ -283,17 +296,32 @@ class Hub
         }
     }
 
-    public void ClearHistory()
+    public int ClearHistory()
     {
+        int retained = 0;
         lock (gate)
         {
             // Drop retry metadata before clearing proof that a delivery was committed.
             foreach (var id in failedSends.Ids())
                 TryWithSendLock(id, () => failedSends.Remove(id));
             if (Directory.Exists(history))
-                foreach (var metadata in Directory.EnumerateFiles(history, "*.json")) File.Delete(metadata);
+            {
+                RecoverFinishedDeliveries();
+                foreach (var record in new DirectoryInfo(history).EnumerateFiles("*.json"))
+                {
+                    if (FinishedRecordId(record) is Guid id && Directory.EnumerateFiles(Queue, id.ToString()).Any() &&
+                        !Directory.EnumerateFiles(Queue, $"{id}.*.json").Any() && ReadFinishedRecord(record, id) != null)
+                    {
+                        // Startup still needs this receipt to reclaim the staged copy safely.
+                        retained++;
+                        continue;
+                    }
+                    record.Delete();
+                }
+            }
         }
         QueueChanged?.Invoke();
+        return retained;
     }
 
     bool FinishDelivery(Guid id, string owner, string status, bool paired = true)
