@@ -139,7 +139,7 @@ sealed class TransferWindow : Form
                 search.Clear();
             }
         };
-        ConfigureReceivedMenu(revealFile, writeClipboard);
+        ConfigureTransferMenu(revealFile, writeClipboard);
         transfers.SelectedIndexChanged += (_, _) =>
         {
             if (refreshing) return;
@@ -217,7 +217,7 @@ sealed class TransferWindow : Form
         retry.Click += async (_, _) =>
         {
             if (Selection is FailedSend failure) await RetrySend(failure);
-            else if (Selection is PendingDelivery { CanRestore: true } unavailable) await RestoreDelivery(unavailable);
+            else if (Selection is PendingDelivery { IsAvailable: false, CanRestore: true } unavailable) await RestoreDelivery(unavailable);
         };
         recover.Click += async (_, _) =>
         {
@@ -297,11 +297,11 @@ sealed class TransferWindow : Form
         }
     }
 
-    void ConfigureReceivedMenu(Action<string> revealFile, Action<string> writeClipboard)
+    void ConfigureTransferMenu(Action<string> revealFile, Action<string> writeClipboard)
     {
         var menu = new ContextMenuStrip();
         transfers.ContextMenuStrip = menu;
-        menu.Items.Add("Show in Explorer", null, (_, _) => OpenSelection(revealFile));
+        var revealItem = menu.Items.Add("Show in Explorer", null, (_, _) => OpenSelection(revealFile));
         var copy = menu.Items.Add("Copy text", null, (_, _) => CopySelectedText(writeClipboard));
         Uri? address = null;
         var web = menu.Items.Add("Open web link…", null, (_, _) =>
@@ -309,6 +309,10 @@ sealed class TransferWindow : Form
             if (address is not Uri selected || !ReceivedLinkWindow.Confirm(this, selected)) return;
             try { Process.Start(new ProcessStartInfo(selected.AbsoluteUri) { UseShellExecute = true }); }
             catch (Exception error) { feedback.Text = $"Couldn’t open the link. {error.Message}"; }
+        });
+        var restore = menu.Items.Add("Restore from file…", null, async (_, _) =>
+        {
+            if (Selection is PendingDelivery { CanRestore: true } delivery) await RestoreDelivery(delivery);
         });
         transfers.MouseDown += (_, e) =>
         {
@@ -322,11 +326,13 @@ sealed class TransferWindow : Form
         };
         menu.Opening += (_, e) =>
         {
-            e.Cancel = Selection is not string;
             var path = Selection as string;
+            revealItem.Available = path != null;
             copy.Available = path != null && ReceivedText.IsTextFile(path);
             address = path == null ? null : ReceivedText.ReadWebLink(path);
             web.Available = address != null;
+            restore.Available = !copying && Selection is PendingDelivery { CanRestore: true };
+            e.Cancel = path == null && !restore.Available;
         };
         Disposed += (_, _) => menu.Dispose();
     }
@@ -366,8 +372,9 @@ sealed class TransferWindow : Form
         recover.Enabled = !copying && recover.Visible;
         reveal.Visible = Selection is string;
         copyText.Visible = Selection is string path && ReceivedText.IsTextFile(path);
-        retry.Text = Selection is PendingDelivery { CanRestore: true } ? "Restore from file…" : "Retry selected";
-        retry.Enabled = !copying && (Selection is PendingDelivery { CanRestore: true } ||
+        bool canRestore = Selection is PendingDelivery { IsAvailable: false, CanRestore: true };
+        retry.Text = canRestore ? "Restore from file…" : "Retry selected";
+        retry.Enabled = !copying && (canRestore ||
             (Selection is FailedSend failure && devices.Any(phone => phone.Id == failure.PhoneId && phone.CanReceiveFromPc)));
         clear.Enabled = !copying && hasHistory;
     }

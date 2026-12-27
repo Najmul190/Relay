@@ -9,7 +9,7 @@ using System.Globalization;
 record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
 record PendingDelivery(Item Item, TrustedPhone Phone, bool IsAvailable = true)
 {
-    public bool CanRestore => !IsAvailable && Item.Sha256 is { Length: 64 } digest && digest.All(Uri.IsHexDigit);
+    public bool CanRestore => Item.Sha256 is { Length: 64 } digest && digest.All(Uri.IsHexDigit);
 }
 record UndeliveredCopy(Item Item, string FormerOwner, DateTime QueuedUtc);
 record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc, string PhoneName);
@@ -271,13 +271,19 @@ class Hub
                 if (!phones.Contains(delivery.Phone.Id) || !File.Exists(metadata) ||
                     JsonSerializer.Deserialize<Item>(File.ReadAllText(metadata)) != delivery.Item)
                     throw new InvalidOperationException("This delivery is no longer available to restore.");
-                if (File.Exists(payload))
+                var attributes = File.Exists(payload) ? File.GetAttributes(payload) : FileAttributes.Normal;
+                if (attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("Relay cannot replace a linked staged copy.");
+                // A copy with the correct size can still be corrupt. Only the
+                // verified replacement is installed, under the same delivery ID.
+                bool readOnly = attributes.HasFlag(FileAttributes.ReadOnly);
+                if (readOnly) File.SetAttributes(payload, attributes & ~FileAttributes.ReadOnly);
+                try { File.Move(staged, payload, overwrite: true); }
+                catch
                 {
-                    var existing = new FileInfo(payload);
-                    if (existing.Attributes.HasFlag(FileAttributes.ReparsePoint) || existing.Length == delivery.Item.Size)
-                        throw new IOException("The staged copy changed while Relay was checking the replacement. Refresh the transfer list.");
+                    if (readOnly && File.Exists(payload)) File.SetAttributes(payload, attributes);
+                    throw;
                 }
-                File.Move(staged, payload, overwrite: true);
             }
         }
         finally

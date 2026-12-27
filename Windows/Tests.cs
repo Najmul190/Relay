@@ -305,6 +305,12 @@ static class Tests
             var restored = list.Items.Cast<ListViewItem>().Single(row => row.Text == "From Explorer.txt");
             if (restored.SubItems[1].Text != "Waiting" || !restored.Selected)
                 throw new InvalidOperationException("Restoring a staged file should make the same selected delivery available again.");
+            var menu = list.ContextMenuStrip!;
+            menu.Show(window, new Point(20, 20));
+            if (!menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Restore from file…").Available ||
+                menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Show in Explorer").Available)
+                throw new InvalidOperationException("A queued delivery should offer restoration without received-file actions.");
+            menu.Close();
             File.Delete(staged);
             hub.CancelDelivery(unavailableDelivery);
             window.RefreshTransfers();
@@ -1106,12 +1112,21 @@ static class Tests
             using var resumed = await client.SendAsync(resume);
             if (resumed.StatusCode != HttpStatusCode.PartialContent || await resumed.Content.ReadAsStringAsync() != "def")
                 throw new InvalidOperationException("The restored queue entry should serve the remaining bytes at the saved offset.");
+
+            File.WriteAllText(partial, "ABCDEF");
+            File.SetAttributes(partial, File.GetAttributes(partial) | FileAttributes.ReadOnly);
+            var sameSize = hub.PendingDeliveries().Single(delivery => delivery.Item == incomplete);
+            hub.RestoreDelivery(sameSize, candidate);
+            if (await client.GetStringAsync("/queue/" + incomplete.Id) != "abcdef" ||
+                hub.PendingDeliveries().Single(delivery => delivery.Item.Id == incomplete.Id).Item != incomplete)
+                throw new InvalidOperationException("A same-size staged copy should be replaceable without changing its delivery.");
         }
         finally
         {
             File.Delete(unreadable);
             File.Delete(missingRecord);
             File.Delete(incompleteRecord);
+            if (File.Exists(partial)) File.SetAttributes(partial, FileAttributes.Normal);
             File.Delete(partial);
             File.Delete(candidate);
         }
