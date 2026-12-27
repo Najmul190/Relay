@@ -12,6 +12,8 @@ record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc, string Pho
 readonly record struct IncomingTransfer(string OwnerId, Guid UploadId);
 record ReceiveProgress(IncomingTransfer Transfer, string Name, long Completed, long Total, double BytesPerSecond);
 record ReceivedFile(IncomingTransfer Transfer, string Name);
+enum ReceiveFailureReason { ChecksumMismatch, StorageFull }
+record ReceiveFailure(IncomingTransfer Transfer, string Name, ReceiveFailureReason Reason);
 class Hub
 {
     public const int Port = 48731;
@@ -21,6 +23,7 @@ class Hub
     readonly string history;
     readonly FailedSends failedSends;
     public event Action<ReceivedFile>? Received;
+    public event Action<ReceiveFailure>? ReceiveFailed;
     public event Action? QueueChanged;
     public event Action<ReceiveProgress>? Receiving;
     readonly object gate = new();
@@ -578,6 +581,7 @@ class Hub
             || size<0 || offset<0 || offset>size || request.ContentLength is not long length ||
             length>8*1024*1024 || length>size-offset) return Results.BadRequest();
         if (request.HttpContext.Items["owner"] is not string owner) return Results.Unauthorized();
+        var transfer = new IncomingTransfer(owner, id);
         var path=Path.Combine(Root,owner+"."+id);
         await writer.WaitAsync(request.HttpContext.RequestAborted);
         try
@@ -594,7 +598,7 @@ class Hub
                 if (Receiving is { } report)
                 {
                     var seconds = Math.Max(0.001, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds);
-                    report(new ReceiveProgress(new IncomingTransfer(owner, id), name, file.Length, size,
+                    report(new ReceiveProgress(transfer, name, file.Length, size,
                         (file.Length - offset) / seconds));
                 }
                 if(file.Length!=size) return Results.Ok();
@@ -606,6 +610,7 @@ class Hub
                 // Discard mismatched data so selecting the same file can retry from zero.
                 File.Delete(path + ".commit");
                 File.Delete(path + ".part");
+                ReceiveFailed?.Invoke(new ReceiveFailure(transfer, name, ReceiveFailureReason.ChecksumMismatch));
                 return Results.UnprocessableEntity();
             }
             lock(gate)
@@ -625,7 +630,7 @@ class Hub
                     }
                     using (var receipt = File.Create(path + ".done")) receipt.Flush(flushToDisk: true);
                     File.Delete(path + ".commit");
-                    Received?.Invoke(new ReceivedFile(new IncomingTransfer(owner, id), filename));
+                    Received?.Invoke(new ReceivedFile(transfer, filename));
                     break;
                 }
             }
@@ -634,6 +639,7 @@ class Hub
         catch (IOException error) when (IsStorageFull(error))
         {
             // Leave the partial and any commit marker in place for the next attempt.
+            ReceiveFailed?.Invoke(new ReceiveFailure(transfer, name, ReceiveFailureReason.StorageFull));
             return Results.StatusCode(StatusCodes.Status507InsufficientStorage);
         }
         finally {writer.Release();}

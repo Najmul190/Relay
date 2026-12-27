@@ -13,6 +13,7 @@ sealed class TransferWindow : Form
     readonly ProgressBar receiveBar = new() { Dock = DockStyle.Top, Maximum = 100, Visible = false };
     readonly System.Windows.Forms.Timer staleProgress = new() { Interval = 1000 };
     readonly Dictionary<IncomingTransfer, ReceiveSample> receiving = new();
+    ReceiveFailure? receiveFailure;
     readonly ListView transfers = new()
     {
         View = View.Details, Dock = DockStyle.Fill, FullRowSelect = true,
@@ -200,10 +201,7 @@ sealed class TransferWindow : Form
         Activated += (_, _) => { ApplyTheme(); RefreshTransfers(); };
         Shown += (_, _) => { ApplyTheme(); ResizeColumns(); };
         staleProgress.Tick += (_, _) =>
-        {
-            if (!RenderReceiveProgress())
-                incoming.Text = "Transfer paused. Select the same file on your iPhone to resume.";
-        };
+            RenderReceiveProgress("Transfer paused. Select the same file on your iPhone to resume.");
         FormClosed += (_, _) => { staleProgress.Dispose(); title.Font.Dispose(); };
     }
 
@@ -243,6 +241,7 @@ sealed class TransferWindow : Form
 
     void ResizeColumns()
     {
+        incoming.MaximumSize = new Size(Math.Max(1, transfers.Width), 0);
         var width = Math.Max(400, transfers.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
         transfers.Columns[0].Width = width * 31 / 100;
         transfers.Columns[1].Width = width * 18 / 100;
@@ -283,12 +282,13 @@ sealed class TransferWindow : Form
     public void ShowReceiveProgress(ReceiveProgress progress)
     {
         if (IsDisposed) return;
+        if (receiveFailure?.Transfer == progress.Transfer) receiveFailure = null;
         receiving[progress.Transfer] = new ReceiveSample(progress, Stopwatch.GetTimestamp());
         if (!staleProgress.Enabled) staleProgress.Start();
         RenderReceiveProgress();
     }
 
-    bool RenderReceiveProgress()
+    void RenderReceiveProgress(string? fallback = null)
     {
         var now = Stopwatch.GetTimestamp();
         // Dictionary.Remove keeps enumeration valid on .NET 8.
@@ -301,7 +301,8 @@ sealed class TransferWindow : Form
         {
             staleProgress.Stop();
             receiveBar.Visible = false;
-            return false;
+            SetReceiveStatus(fallback);
+            return;
         }
 
         var progress = active.Progress;
@@ -312,28 +313,48 @@ sealed class TransferWindow : Form
         receiveBar.Value = progress.Total == 0 ? 100 : Math.Clamp((int)(100d * progress.Completed / progress.Total), 0, 100);
         if (progress.Completed == progress.Total)
         {
-            incoming.Text = $"Saving {name}…{activity}";
+            SetReceiveStatus($"Saving {name}…{activity}");
         }
         else
         {
             var rate = $"{progress.BytesPerSecond / 1048576:N1} MB/s";
             var remaining = (progress.Total - progress.Completed) / Math.Max(1, progress.BytesPerSecond);
             var eta = remaining <= 36000 ? $" · about {TimeSpan.FromSeconds(remaining):h\\:mm\\:ss} left" : "";
-            incoming.Text = $"Receiving {name} · {receiveBar.Value}% · {rate}{eta}{activity}";
+            SetReceiveStatus($"Receiving {name} · {receiveBar.Value}% · {rate}{eta}{activity}");
         }
-        return true;
+    }
+
+    void SetReceiveStatus(string? status)
+    {
+        if (receiveFailure is { } failure)
+        {
+            var message = failure.Reason switch
+            {
+                ReceiveFailureReason.StorageFull =>
+                    $"Couldn’t finish {failure.Name}. Free space on this PC, then select the same file on your iPhone to resume.",
+                _ => $"Couldn’t verify {failure.Name}. Select the file again on your iPhone to send a fresh copy."
+            };
+            status = status == null ? message : status + Environment.NewLine + message;
+        }
+        incoming.Visible = status != null;
+        incoming.Text = status ?? "";
     }
 
     public void ShowReceived(ReceivedFile file)
     {
         if (IsDisposed) return;
         receiving.Remove(file.Transfer);
-        if (!RenderReceiveProgress())
-        {
-            incoming.Visible = true;
-            incoming.Text = $"Received {file.Name}";
-        }
+        if (receiveFailure?.Transfer == file.Transfer) receiveFailure = null;
+        RenderReceiveProgress($"Received {file.Name}");
         RefreshTransfers();
+    }
+
+    public void ShowReceiveFailure(ReceiveFailure failure)
+    {
+        if (IsDisposed) return;
+        receiving.Remove(failure.Transfer);
+        receiveFailure = failure;
+        RenderReceiveProgress();
     }
 
     public void RefreshTransfers()

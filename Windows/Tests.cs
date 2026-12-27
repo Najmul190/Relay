@@ -45,6 +45,21 @@ static class Tests
             window.ShowReceived(new ReceivedFile(firstTransfer, "Incoming.txt"));
             if (progress.Visible) throw new InvalidOperationException("The progress bar should hide after delivery.");
             if (screenshot != null) Capture(window, screenshot);
+            window.ShowReceiveProgress(new ReceiveProgress(firstTransfer, "Continuing.txt", 5, 10, 1));
+            window.ShowReceiveProgress(new ReceiveProgress(secondTransfer, "Full disk.txt", 10, 10, 1));
+            window.ShowReceiveFailure(new ReceiveFailure(secondTransfer, "Full disk.txt", ReceiveFailureReason.StorageFull));
+            if (!progress.Visible || progress.Value != 50 || !window.Controls[0].Controls.OfType<Label>()
+                .Any(label => label.Text.Contains("Free space on this PC") && label.Text.Contains("Continuing.txt")))
+                throw new InvalidOperationException("A storage failure should leave another upload's progress visible.");
+            if (screenshot != null) Capture(window, DialogScreenshot(screenshot, "ReceiveFailure"));
+            window.ShowReceiveProgress(new ReceiveProgress(secondTransfer, "Full disk.txt", 10, 10, 1));
+            if (window.Controls[0].Controls.OfType<Label>().Any(label => label.Text.Contains("Free space on this PC")))
+                throw new InvalidOperationException("Retrying an upload should clear its previous failure.");
+            window.ShowReceived(new ReceivedFile(secondTransfer, "Full disk.txt"));
+            window.ShowReceiveFailure(new ReceiveFailure(firstTransfer, "Continuing.txt", ReceiveFailureReason.ChecksumMismatch));
+            if (progress.Visible || !window.Controls[0].Controls.OfType<Label>()
+                .Any(label => label.Text.Contains("Couldn’t verify Continuing.txt")))
+                throw new InvalidOperationException("A checksum failure should replace progress with retry instructions.");
             var reveal = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
                 .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Show in Explorer");
             if (reveal.Visible) throw new InvalidOperationException("Explorer should need a received file selection.");
@@ -357,10 +372,20 @@ static class Tests
         }
         var file=Path.Combine(hub.Inbox,"test (2).txt");
         Check(File.ReadAllText(file)=="abcdef");
-        var digestPath="/upload/"+Guid.NewGuid();
+        var digestId = Guid.NewGuid();
+        var digestPath="/upload/"+digestId;
         var digestUrl=digestPath+"?size=3&offset=0&name=verified.txt&digest=";
-        Check((await client.PutAsync(digestUrl+new string('0',64),new StringContent("abc"))).StatusCode
-            ==HttpStatusCode.UnprocessableEntity);
+        ReceiveFailure? checksumFailure = null;
+        void RecordChecksumFailure(ReceiveFailure failure) => checksumFailure = failure;
+        hub.ReceiveFailed += RecordChecksumFailure;
+        try
+        {
+            using var badDigest = await client.PutAsync(digestUrl+new string('0',64),new StringContent("abc"));
+            Check(badDigest.StatusCode == HttpStatusCode.UnprocessableEntity);
+            Check(checksumFailure == new ReceiveFailure(new IncomingTransfer(firstOwner, digestId),
+                "verified.txt", ReceiveFailureReason.ChecksumMismatch));
+        }
+        finally { hub.ReceiveFailed -= RecordChecksumFailure; }
         Check(await client.GetStringAsync(digestPath)=="0");
         Check(!File.Exists(Path.Combine(hub.Inbox,"verified.txt")));
         // Use an independently computed digest over the filename, separator and payload.
@@ -668,21 +693,31 @@ static class Tests
         if (!Hub.DescribeSendFailure(full).Contains("Free space on the drive where Relay stores its queue") ||
             Hub.DescribeSendFailure(locked) != locked.Message)
             throw new InvalidOperationException("Queue failures should explain recovery only for storage exhaustion.");
-        var path = "/upload/" + Guid.NewGuid();
+        var id = Guid.NewGuid();
+        var path = "/upload/" + id;
         var target = $"{path}?name={name}&size=3&digest={Hub.Digest(name + "\0abc")}&offset=";
         var saved = Path.Combine(hub.Inbox, name);
         // Simulate the Windows error after receiving the last bytes and
         // before committing the file without filling the runner's disk.
         void SimulateFullDisk(ReceiveProgress _) => throw new IOException("Test disk full", unchecked((int)0x80070070));
+        ReceiveFailure? reported = null;
+        void RecordFailure(ReceiveFailure failure) => reported = failure;
         hub.Receiving += SimulateFullDisk;
+        hub.ReceiveFailed += RecordFailure;
         try
         {
             using var data = new StringContent("abc");
             using var response = await client.PutAsync(target + "0", data);
             if ((int)response.StatusCode != 507 || File.Exists(saved))
                 throw new InvalidOperationException("A disk-full upload must return 507 without publishing the file.");
+            if (reported is not { Reason: ReceiveFailureReason.StorageFull } || reported.Transfer.UploadId != id || reported.Name != name)
+                throw new InvalidOperationException("A disk-full upload should report the affected transfer to Windows.");
         }
-        finally { hub.Receiving -= SimulateFullDisk; }
+        finally
+        {
+            hub.Receiving -= SimulateFullDisk;
+            hub.ReceiveFailed -= RecordFailure;
+        }
 
         if (await client.GetStringAsync(path) != "3")
             throw new InvalidOperationException("The receiver lost accepted bytes after a storage failure.");

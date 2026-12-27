@@ -75,6 +75,7 @@ static class Program
                 tray.ShowBalloonTip(2500, "Saved to Downloads · Relay", file.Name, ToolTipIcon.Info);
                 transfers?.ShowReceived(file);
             }, null);
+            hub.ReceiveFailed += failure => ui.Post(_ => transfers?.ShowReceiveFailure(failure), null);
         }
         tray.BalloonTipClicked+=(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true});
         var status=menu.Items.Add("Relay");
