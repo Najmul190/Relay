@@ -1,0 +1,78 @@
+import UIKit
+import UniformTypeIdentifiers
+
+final class ShareViewController: UIViewController {
+    private let status = UILabel()
+    private var started = false
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        status.text = "Preparing transfer…"
+        status.textAlignment = .center
+        status.numberOfLines = 0
+        let close = UIButton(type:.system)
+        close.setTitle("Close",for:.normal)
+        close.addTarget(self,action:#selector(finish),for:.touchUpInside)
+        let stack = UIStackView(arrangedSubviews:[status,close])
+        stack.axis = .vertical; stack.spacing = 24
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([stack.centerYAnchor.constraint(equalTo:view.centerYAnchor),
+            stack.centerXAnchor.constraint(equalTo:view.centerXAnchor),stack.widthAnchor.constraint(equalTo:view.widthAnchor,multiplier:0.85)])
+    }
+    @objc private func finish() { extensionContext?.completeRequest(returningItems:nil) }
+    override func viewDidAppear(_ animated:Bool) {
+        super.viewDidAppear(animated)
+        guard !started else { return }
+        started = true
+        Task {
+            do {
+                let client = try Transfer(Peer.load())
+                let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
+                guard !providers.isEmpty else { throw Failure("Nothing to send.") }
+                for provider in providers {
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+                    defer { try? FileManager.default.removeItem(at:dir) }
+                    let url = try await stage(provider,in:dir)
+                    try await client.send(url) { value in Task { @MainActor in self.status.text = value } }
+                }
+                status.text = "Saved on PC"
+                try? await Task.sleep(nanoseconds:600_000_000)
+                finish()
+            } catch { status.text = error.localizedDescription }
+        }
+    }
+    func stage(_ provider:NSItemProvider,in dir:URL) async throws -> URL {
+        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) &&
+            !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            let value = try await provider.loadItem(forTypeIdentifier:UTType.url.identifier,options:nil)
+            if let link = value as? URL, !link.isFileURL {
+                let out = dir.appendingPathComponent("Link.txt")
+                try link.absoluteString.write(to:out,atomically:true,encoding:.utf8)
+                return out
+            }
+        }
+        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) && provider.suggestedName == nil {
+            let value = try await provider.loadItem(forTypeIdentifier:UTType.plainText.identifier,options:nil)
+            if let text = value as? String {
+                let out = dir.appendingPathComponent("Clipboard.txt")
+                try text.write(to:out,atomically:true,encoding:.utf8)
+                return out
+            }
+        }
+        guard let type = provider.registeredTypeIdentifiers.first(where:{ $0 != UTType.fileURL.identifier }) ?? provider.registeredTypeIdentifiers.first else {
+            throw Failure("Unsupported file type.")
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier:type) { url,error in
+                do {
+                    guard let url else { throw error ?? Failure("Cannot read shared file.") }
+                    let dest = dir.appendingPathComponent(url.lastPathComponent)
+                    try FileManager.default.copyItem(at:url,to:dest)
+                    continuation.resume(returning:dest)
+                } catch { continuation.resume(throwing:error) }
+            }
+        }
+    }
+}

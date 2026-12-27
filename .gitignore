@@ -1,0 +1,14 @@
+bin/
+obj/
+.vs/
+*.user
+*.pfx
+*.key
+xcuserdata/
+DerivedData/
+
+dist/
+iOS/build/
+iOS/Payload/
+iOS/*.ipa
+iOS/*.xcodeproj/

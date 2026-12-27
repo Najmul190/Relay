@@ -1,0 +1,56 @@
+# Relay
+
+A local Windows and iPhone file transfer prototype. One PC pairs with one iPhone. Transfers use HTTPS on TCP 48731 with a pinned PC certificate and a random credential shared by the iPhone app and its Share Sheet extension. No account, cloud relay or external discovery service is involved in transfers.
+
+## Windows
+
+Extract dist/Relay-Windows.zip to a permanent folder. Run Relay.exe with the .NET 8 Desktop and ASP.NET Core runtimes installed. Allow Windows Firewall access only on your private home network. Keep your PC awake and signed in.
+
+Use the tray menu to enable startup and Explorer integration. This is opt-in and reversible from the same menu. Windows 11 lists the send action under Show more options. The PC queues a local copy of each file and turns folders into ZIPs. Allow space for the copies. Open Relay on your iPhone to collect them into Files → On My iPhone → Relay.
+
+## iPhone
+
+The iOS 17+ client requires an iPhone with A12 or newer for QR scanning. It has not yet been compiled in Xcode or tested on a phone.
+
+1. On a Mac, install Xcode and XcodeGen, then follow the build commands in .github/workflows/iphone.yml from the iOS directory. Alternatively, if you choose to put this project in a private GitHub repository, manually run Build SideStore IPA under Actions and extract Relay.ipa from the artifact. No repository has been uploaded.
+2. Install that IPA directly in SideStore and choose **Keep App Extensions**. The main app and extension need the same App Group. Free developer signing generally requires refreshing within seven days. LiveContainer guest apps cannot register a Share Sheet extension.
+3. Choose Pair iPhone in the Windows tray and select your PC's Wi-Fi or Ethernet IPv4 address. Scan the QR in Relay within three minutes. Grant local network and camera access. Keep the QR private.
+4. In Photos, Safari or Files, share an item to Relay. Keep the Share Sheet open until delivery finishes. Received files appear under Downloads/Relay on Windows.
+5. For text and links, share them as text files and use Copy latest received text on Windows. In the other direction, use Send clipboard text on Windows and Copy next to the received file on iPhone. Neither device monitors the clipboard.
+
+## Recovery and limitations
+
+- If the PC changes IP address, enter its new local IPv4 address under Connection on the phone. The saved certificate still has to match. Prefer a DHCP reservation. No automatic discovery yet.
+- If pairing fails after the PC accepts it, use Forget iPhone and pair again. Removing the PC on the phone alone does not revoke credentials on Windows.
+- Retry an interrupted upload by selecting the same unchanged file with the same name from the same app or extension. Uploads hash the file first. Downloads resume on the next collection. The Share Sheet may rename or convert media, which can prevent resume. For large files use the in-app picker. ZIP iPhone folders in Files before sending.
+- Queued files stay on disk until acknowledged. Revocation isolates old queues but does not erase them. Partial uploads, receipts, old queues and the PC identity live under %LOCALAPPDATA%/Relay. Keep this folder private. There is no automatic cleanup or quota yet.
+- This is an early build for a trusted home LAN. Only private, link-local and loopback IPv4 clients are accepted. Do not forward the port. Startup, Explorer, camera, signing, App Group access and physical device transfers still need end-to-end verification.
+
+## Developer checks
+
+Run these commands from the repository root with the .NET 8 or 9 SDK.
+
+~~~powershell
+dotnet build Windows/Relay.csproj -c Release
+dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test
+dotnet publish Windows/Relay.csproj -c Release -o dist/Relay
+~~~
+
+The self-test uses an ephemeral loopback HTTPS listener and temporary storage. It covers authorization, single-use pairing, upload offsets, name collisions, path rejection, range downloads, revocation, queue isolation, ZIP delivery and acknowledgement.
+
+## First end-to-end test
+
+1. Pair two devices once, with explicit approval from the owner.
+2. Close the PC window, restart Windows and sign in.
+3. Send a photo to the PC. Verify that the sender gets a delivery confirmation only after the complete photo is saved. No repeated PIN or foreground PC window should be required.
+4. Change the sender's local IP and send another photo with the same filename. Verify that both originals survive.
+5. Revoke the sender on the PC. Verify that it can no longer send, even if it uses the same name and address.
+
+## Trust and file safety
+
+- Bind trust to a persistent device identity. Names and network addresses are only hints for finding a device.
+- Authenticate both ends and encrypt file contents and metadata in transit.
+- Let the owner review and revoke devices locally. Never silently replace a paired identity.
+- Keep incoming files inside the chosen destination. Preserve existing files and never execute a received file.
+- Show incomplete transfers separately from delivered files. Explain failures such as low disk space or an unreachable receiver on the sending device.
+

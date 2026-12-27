@@ -1,0 +1,26 @@
+name: Build SideStore IPA
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - name: Build and ad hoc sign for SideStore
+        working-directory: iOS
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild -project Relay.xcodeproj -scheme Relay -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Relay.app Payload/
+          codesign --force --sign - --entitlements Shared/Relay.entitlements Payload/Relay.app/PlugIns/Send.appex
+          codesign --force --sign - --entitlements Shared/Relay.entitlements Payload/Relay.app
+          codesign --verify --deep Payload/Relay.app
+          ditto -c -k --keepParent Payload Relay.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Relay-SideStore
+          path: iOS/Relay.ipa

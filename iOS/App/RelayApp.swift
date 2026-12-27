@@ -1,0 +1,148 @@
+import SwiftUI
+import VisionKit
+import Vision
+import UniformTypeIdentifiers
+
+@main struct RelayApp: App {
+    var body: some Scene { WindowGroup { Home() } }
+}
+
+struct Home: View {
+    @Environment(\.scenePhase) var phase
+    @State private var host = (try? Peer.load().host) ?? ""
+    @State private var scanning = false
+    @State private var picking = false
+    @State private var busy = false
+    @State private var message = ""
+    @State private var files: [URL] = []
+    var docs: URL { FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0] }
+    func refresh() {
+        files = ((try? FileManager.default.contentsOfDirectory(at:docs,includingPropertiesForKeys:[.creationDateKey],options:.skipsHiddenFiles)) ?? [])
+            .sorted { a,b in
+                ((try? a.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast) >
+                ((try? b.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast)
+            }
+    }
+    func run(_ action: @escaping () async throws -> String) {
+        guard !busy else { return }
+        busy = true; message = "Connecting…"
+        Task { @MainActor in
+            defer { busy = false; refresh() }
+            do { message = try await action() } catch { message = error.localizedDescription }
+        }
+    }
+    func progress(_ value: String) { Task { @MainActor in message = value } }
+    func collect() {
+        refresh()
+        guard !host.isEmpty else { return }
+        run {
+            let n = try await Transfer(Peer.load()).collect(progress:progress)
+            return n == 0 ? "Up to date" : "Saved \(n) to Files → On My iPhone → Relay"
+        }
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if host.isEmpty {
+                        Text("Open Pair iPhone in the Windows tray, then scan the code on your PC.")
+                        Button("Scan pairing code",systemImage:"qrcode.viewfinder") {
+                            if DataScannerViewController.isSupported && DataScannerViewController.isAvailable { scanning = true }
+                            else { message = "Camera scanning requires A12 or newer and camera access." }
+                        }
+                    } else {
+                        Label(host,systemImage:"desktopcomputer")
+                        Button("Send files",systemImage:"arrow.up.doc") { picking = true }
+                        Button("Check for deliveries",systemImage:"arrow.down.circle") { collect() }
+                    }
+                } footer: { HStack { if busy { ProgressView() }; Text(message) } }
+                if !files.isEmpty {
+                    Section("Received") {
+                        ForEach(files,id:\.self) { file in
+                            HStack {
+                                ShareLink(item:file) { Text(file.lastPathComponent) }
+                                Spacer()
+                                if file.pathExtension.lowercased()=="txt" {
+                                    Button("Copy") {
+                                        do { UIPasteboard.general.string = try String(contentsOf:file,encoding:.utf8); message = "Copied" }
+                                        catch { message = error.localizedDescription }
+                                    }.buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    }
+                }
+                if !host.isEmpty {
+                    Section("Connection") {
+                        TextField("PC IPv4 address",text:$host).keyboardType(.decimalPad)
+                        Button("Save address") {
+                            do {
+                                var peer = try Peer.load()
+                                peer.host = host
+                                _ = try Transfer(peer)
+                                try peer.save()
+                                collect()
+                            } catch { message = error.localizedDescription }
+                        }
+                        Button("Remove PC from this phone",role:.destructive) {
+                            do {
+                                try FileManager.default.removeItem(at:Peer.storage())
+                                host = ""; message = "Choose Forget iPhone on Windows before pairing again."
+                            } catch { message = error.localizedDescription }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Relay")
+            .disabled(busy)
+            .onAppear { collect() }
+            .onChange(of:phase) { _,state in if state == .active && !scanning && !picking { collect() } }
+            .sheet(isPresented:$scanning) {
+                Scanner { json in
+                    scanning = false
+                    run {
+                        try await Transfer.pair(json)
+                        host = try Peer.load().host
+                        return "Paired"
+                    }
+                }
+            }
+            .fileImporter(isPresented:$picking,allowedContentTypes:[.item],allowsMultipleSelection:true) { result in
+                run {
+                    let urls = try result.get()
+                    let client = try Transfer(Peer.load())
+                    for url in urls {
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        try await client.send(url,progress:progress)
+                    }
+                    return "Sent \(urls.count) to PC"
+                }
+            }
+        }
+    }
+}
+
+struct Scanner: UIViewControllerRepresentable {
+    let found: (String) -> Void
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        let found: (String) -> Void
+        var finished = false
+        init(_ callback: @escaping (String) -> Void) { found = callback }
+        func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
+            for case .barcode(let code) in items {
+                if !finished, let value = code.payloadStringValue, value.contains("\"ticket\"") {
+                    finished = true; scanner.stopScanning(); found(value)
+                }
+            }
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(found) }
+    func makeUIViewController(context:Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes:[.barcode(symbologies:[.qr])],isHighlightingEnabled:true)
+        scanner.delegate = context.coordinator
+        Task { @MainActor in try? scanner.startScanning() }
+        return scanner
+    }
+    func updateUIViewController(_ controller:DataScannerViewController,context:Context) {}
+}
