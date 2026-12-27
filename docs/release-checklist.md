@@ -1,5 +1,19 @@
 # Relay release checklist
 
+## Current preview acceptance
+
+Use Windows `1.0.0-preview.91` and iPhone `0.1.0` build `104`. Both runs built `01ac36944791b5104be1b3571168dce04a7165fb`. The run summaries list the SHA-256 for each package.
+
+| Check | Result |
+| --- | --- |
+| Windows transfer, UI, update and rollback tests | Passed. The 32 MiB loopback upload measured 67.6 MiB/s. The tray used 11.9 MiB of private memory while idle, with 0.0 ms CPU recorded in the 10-second idle sample. [Windows run](https://github.com/Najmul190/Relay/actions/runs/52115862342) |
+| iPhone packaging and simulator tests | Both IPAs built. All 40 tests passed, including pairing and interrupted HTTPS transfers. [iPhone run](https://github.com/Najmul190/Relay/actions/runs/52115444728) |
+| Existing Windows installation and LiveContainer on the same LAN | Pending. The last device report was a connection timeout (`-1001`). Record whether the current installation can send a small file in each direction before proceeding to the full checklist. |
+| Physical SideStore, Share Sheet, Photos, and transfer recovery | Pending. Record the tested iPhone model, iOS version, each IPA variant, and the results below. |
+| Production Windows signing | Pending. Verify the signed candidate on an independent Windows PC. [Signing guide](windows-signing.md) |
+
+For the reported timeout, start with the installed `Relay.exe` and the read-only `Inspect-RelayInstallation.ps1` in the **Relay-Windows** artifact. Record the executable path, whether it owns the listener on TCP `48731`, and whether the firewall rule applies to that executable and the active network profile. Compare the PC address with the one in Relay on iPhone, then record whether Safari on the same phone reaches the HTTPS listener. Keep the existing pairing in place during these checks. [Connection timeout steps](../README.md#if-connecting-times-out)
+
 ## Hosted checks
 
 - Run **Build and test Windows**. Verify the transfer self-test, including upload resume and download ranges beyond 4 GiB on a sparse fixture, recovery across receiver restarts, and recovery after cancellation partway through a request body. Check the transfer-window smoke test, packaging and signing preflight, in-place update and rollback, and the 32 MiB benchmark. Compare private memory and idle CPU on equivalent hardware and builds.
