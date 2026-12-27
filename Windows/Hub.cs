@@ -378,16 +378,23 @@ class Hub
             if (changed) QueueChanged?.Invoke();
             return Results.Ok();
         });
-        app.MapGet("/upload/{id:guid}",(Guid id,HttpContext c) => {
+        app.MapGet("/upload/{id:guid}", async (Guid id,HttpContext c) => {
             var owner = (string)c.Items["owner"]!;
-            lock (gate)
+            // A retry can query the offset while the previous connection is
+            // still finishing its last chunk. Report the result of that write.
+            await writer.WaitAsync(c.RequestAborted);
+            try
             {
-                if (CheckAccess(owner, upload: true) is { } denied) return denied;
-                var path = Path.Combine(Root, owner + "." + id);
-                if (UploadCommitted(path)) return Results.Text("done");
-                var partial = new FileInfo(path + ".part");
-                return Results.Text(partial.Exists ? partial.Length.ToString() : "0");
+                lock (gate)
+                {
+                    if (CheckAccess(owner, upload: true) is { } denied) return denied;
+                    var path = Path.Combine(Root, owner + "." + id);
+                    if (UploadCommitted(path)) return Results.Text("done");
+                    var partial = new FileInfo(path + ".part");
+                    return Results.Text(partial.Exists ? partial.Length.ToString() : "0");
+                }
             }
+            finally { writer.Release(); }
         });
         app.MapPut("/upload/{id:guid}",Upload);
         return app;

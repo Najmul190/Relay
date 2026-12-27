@@ -1,5 +1,6 @@
 import Foundation
 import Dispatch
+import os
 import CryptoKit
 import Security
 import Darwin
@@ -106,6 +107,13 @@ private enum TransferResponse: LocalizedError {
     case deliveryRemoved
     case unsupportedProbe
 
+    var canReconnect: Bool {
+        switch self {
+        case .interrupted, .identityMismatch: return true
+        default: return false
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .interrupted(let message), .identityMismatch(let message): return message
@@ -122,47 +130,54 @@ struct Item: Decodable {
     let sha256: String?
 }
 final class Transfer {
-    let peer: Peer
-    let session: URLSession
+    private let endpoint: OSAllocatedUnfairLock<Peer>
+    private let discover: @MainActor () async -> [String]
+    private let session: URLSession
+    var peer: Peer { endpoint.withLock { $0 } }
     let chunk: Int64 = 4 * 1024 * 1024
-    init(_ peer: Peer, configuration: URLSessionConfiguration = .ephemeral) throws {
+
+    init(_ peer: Peer, configuration: URLSessionConfiguration = .ephemeral,
+         discover: @escaping @MainActor () async -> [String] = { await LocalDiscovery.addressesOnNetwork() }) throws {
         var address = in_addr()
         guard inet_pton(AF_INET, peer.host, &address) == 1 else { throw Failure("Invalid PC address.") }
-        self.peer = peer
-        configuration.timeoutIntervalForRequest = 20
-        configuration.urlCache = nil
-        session = URLSession(configuration: configuration, delegate: Pin(peer.pin), delegateQueue: nil)
+        endpoint = OSAllocatedUnfairLock(initialState: peer)
+        self.discover = discover
+        let config = configuration.copy() as! URLSessionConfiguration
+        config.timeoutIntervalForRequest = 20
+        config.urlCache = nil
+        session = URLSession(configuration: config, delegate: Pin(peer.pin), delegateQueue: nil)
     }
     deinit { session.invalidateAndCancel() }
 
-    /// Reuse the saved address whenever it still reaches the paired PC.
-    /// Discovery supplies candidates only. The existing TLS pin and bearer
-    /// credential must both succeed at a new address.
+    /// Discovery supplies candidate addresses. The paired certificate and bearer
+    /// credential still have to succeed before adopting a candidate.
     static func connect(_ peer: Peer,
-                        discover: @MainActor () async -> [String] = { await LocalDiscovery.addressesOnNetwork() },
-                        configuration: @escaping @Sendable () -> URLSessionConfiguration = { .ephemeral }) async throws -> Transfer {
-        let direct = try Transfer(peer, configuration: configuration())
+                        discover: @escaping @MainActor () async -> [String] = { await LocalDiscovery.addressesOnNetwork() },
+                        configuration: @Sendable () -> URLSessionConfiguration = { .ephemeral }) async throws -> Transfer {
+        let direct = try Transfer(peer, configuration: configuration(), discover: discover)
+        try await direct.probeOrRediscover()
+        return direct
+    }
+
+    private func probeOrRediscover() async throws {
+        let previous = peer
         do {
-            try await direct.probe()
-            return direct
-        } catch let error as TransferResponse {
-            switch error {
-            case .interrupted, .identityMismatch: break
-            default: throw error
-            }
+            try await probe()
+        } catch let error as TransferResponse where error.canReconnect {
             try Task.checkCancellation()
             let discovered = await discover()
             try Task.checkCancellation()
-            // De-duplicate and bound the work even if a busy LAN reports many records.
-            var seen: Set<String> = [peer.host]
+            // Bound the work even when many local endpoints respond.
+            var seen: Set<String> = [previous.host]
             let candidates = discovered.filter { LocalDiscovery.isLocalCandidate($0) && seen.insert($0).inserted }
                 .prefix(LocalDiscovery.maxCandidates)
-            let host = await withTaskGroup(of: String?.self) { group -> String? in
+            let config = session.configuration
+            let next = await withTaskGroup(of: String?.self) { group -> String? in
                 for host in candidates {
                     group.addTask {
-                        var candidate = peer
+                        var candidate = previous
                         candidate.host = host
-                        guard let client = try? Transfer(candidate, configuration: configuration()) else { return nil }
+                        guard let client = try? Transfer(candidate, configuration: config) else { return nil }
                         do {
                             try await client.probe()
                             return host
@@ -175,10 +190,34 @@ final class Transfer {
                 return nil
             }
             try Task.checkCancellation()
-            guard let host else { throw error }
-            var updated = peer
-            updated.host = host
-            return try Transfer(updated, configuration: configuration())
+            guard let next else { throw error }
+            endpoint.withLock { current in
+                if current.host == previous.host { current.host = next }
+            }
+        }
+    }
+
+    private func reconnect(_ onReconnect: @MainActor () -> Void) async throws {
+        try Task.checkCancellation()
+        await onReconnect()
+        // A second attempt gives a briefly unavailable Wi-Fi link time to
+        // return. Authentication and permission errors end recovery immediately.
+        try await Task.sleep(for: .milliseconds(500))
+        do {
+            try await probeOrRediscover()
+        } catch let error as TransferResponse where error.canReconnect {
+            try await Task.sleep(for: .seconds(2))
+            try await probeOrRediscover()
+        }
+    }
+
+    private func replayAfterInterruption(onReconnect: @MainActor () -> Void,
+                                         _ request: () async throws -> Data) async throws -> Data {
+        do {
+            return try await request()
+        } catch let error as TransferResponse where error.canReconnect {
+            try await reconnect(onReconnect)
+            return try await request()
         }
     }
 
@@ -228,6 +267,8 @@ final class Transfer {
 
     func call(_ path: String, _ method: String = "GET", headers: [String:String] = [:],
               query: [URLQueryItem] = [], body: Data? = nil, contentRange: String? = nil, timeout: TimeInterval? = nil) async throws -> Data {
+        try Task.checkCancellation()
+        let peer = self.peer
         var parts = URLComponents()
         parts.scheme = "https"; parts.host = peer.host; parts.port = 48731; parts.path = path
         if !query.isEmpty { parts.queryItems = query }
@@ -282,7 +323,8 @@ final class Transfer {
         return data
     }
 
-    func send(_ file: URL, progress: @MainActor (TransferProgress) -> Void) async throws {
+    func send(_ file: URL, onReconnect: @MainActor () -> Void = {},
+              progress: @MainActor (TransferProgress) -> Void) async throws {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let size = Int64(try handle.seekToEnd())
@@ -302,8 +344,11 @@ final class Transfer {
         let id = defaults.string(forKey: String(key)) ?? UUID().uuidString
         defaults.set(id, forKey: String(key))
         let path = "/upload/"+id
-        func resumePosition() async throws -> Int64? {
-            let state = String(decoding: try await call(path), as: UTF8.self)
+        func resumePosition(replayable: Bool = true) async throws -> Int64? {
+            let response = replayable
+                ? try await replayAfterInterruption(onReconnect: onReconnect) { try await call(path) }
+                : try await call(path)
+            let state = String(decoding: response, as: UTF8.self)
             if state == "done" { return nil }
             guard let offset = Int64(state), offset >= 0, offset <= size else { throw Failure("Invalid resume position.") }
             return offset
@@ -321,15 +366,16 @@ final class Transfer {
                     URLQueryItem(name:"size",value:String(size)), URLQueryItem(name:"offset",value:String(position)),
                     URLQueryItem(name:"name",value:name), URLQueryItem(name:"digest",value:digest)],body:data)
             } catch let error as TransferResponse where !recovered {
+                // Ask for the committed offset before attempting any further write.
+                recovered = true
                 switch error {
-                case .interrupted, .offsetChanged: break
+                case .offsetChanged:
+                    offset = try await resumePosition()
+                case _ where error.canReconnect:
+                    try await reconnect(onReconnect)
+                    offset = try await resumePosition(replayable: false)
                 default: throw error
                 }
-                // The PC may have written some or all of the chunk before losing
-                // the response. Ask where to resume before sending anything again.
-                recovered = true
-                try await Task.sleep(for: .milliseconds(500))
-                offset = try await resumePosition()
                 continue
             }
             let completed = position + Int64(data.count)
@@ -357,15 +403,17 @@ final class Transfer {
         return hash.finalize().map { String(format: "%02X", $0) }.joined()
     }
 
-    func collect(progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
+    func collect(onReconnect: @MainActor () -> Void = {}, progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
-        return try await collect(into: docs, staging: staging, progress: progress)
+        return try await collect(into: docs, staging: staging, onReconnect: onReconnect, progress: progress)
     }
 
-    func collect(into docs: URL, staging: URL, progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
-        let items = try JSONDecoder().decode([Item].self, from: await call("/queue"))
+    func collect(into docs: URL, staging: URL, onReconnect: @MainActor () -> Void = {},
+                 progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
+        let manifest = try await replayAfterInterruption(onReconnect: onReconnect) { try await call("/queue") }
+        let items = try JSONDecoder().decode([Item].self, from: manifest)
         let fm = FileManager.default
         var collected = 0
         deliveries: for item in items {
@@ -392,8 +440,10 @@ final class Transfer {
                     let end = offset + min(chunk, item.size - offset) - 1
                     let data: Data
                     do {
-                        data = try await call(path, headers: ["Range":"bytes=\(offset)-\(end)"],
-                                              contentRange: "bytes \(offset)-\(end)/\(item.size)")
+                        data = try await replayAfterInterruption(onReconnect: onReconnect) {
+                            try await call(path, headers: ["Range":"bytes=\(offset)-\(end)"],
+                                           contentRange: "bytes \(offset)-\(end)/\(item.size)")
+                        }
                     } catch TransferResponse.deliveryRemoved {
                         try out.close()
                         try? fm.removeItem(at: marker)
@@ -426,7 +476,9 @@ final class Transfer {
                 try Data().write(to: marker, options: .atomic)
                 try fm.moveItem(at:partial,to:dest)
             }
-            _ = try await call(path,"DELETE")
+            // Acknowledgement is idempotent for this delivery. Its receipt
+            // stays in place until the PC confirms the delete.
+            _ = try await replayAfterInterruption(onReconnect: onReconnect) { try await call(path,"DELETE") }
             try? fm.removeItem(at: marker)
             UserDefaults.standard.removeObject(forKey:receipt)
             collected += 1

@@ -64,15 +64,23 @@ struct Home: View {
     @MainActor func progress(_ value: TransferProgress) { latestProgress = value }
 
     @MainActor private func connectedPC() async throws -> Transfer {
-        let saved = try Peer.load()
-        let client = try await Transfer.connect(saved)
-        if client.peer.host != saved.host,
-           let current = try? Peer.load(),
-           current.host == saved.host, current.pin == saved.pin, current.key == saved.key {
-            try client.peer.save()
-            host = client.peer.host
-        }
+        let client = try await Transfer.connect(Peer.load())
+        try rememberAddress(client.peer)
         return client
+    }
+
+    @MainActor private func rememberAddress(_ peer: Peer) throws {
+        if let current = try? Peer.load(),
+           current.host == host, current.host != peer.host,
+           current.pin == peer.pin, current.key == peer.key {
+            try peer.save()
+            host = peer.host
+        }
+    }
+
+    @MainActor private func showReconnecting() {
+        latestProgress = nil
+        message = "Reconnecting to your PC…"
     }
 
     func sendClipboard() {
@@ -93,7 +101,8 @@ struct Home: View {
             let file = folder.appendingPathComponent("Clipboard.txt")
             try text.write(to: file, atomically: true, encoding: .utf8)
             let client = try await connectedPC()
-            try await client.send(file, progress: progress)
+            defer { try? rememberAddress(client.peer) }
+            try await client.send(file, onReconnect: showReconnecting, progress: progress)
             return "Clipboard text sent to PC"
         }
     }
@@ -102,6 +111,7 @@ struct Home: View {
         guard !urls.isEmpty else { return }
         run {
             let client = try await connectedPC()
+            defer { try? rememberAddress(client.peer) }
             for (index, url) in urls.enumerated() {
                 try Task.checkCancellation()
                 latestProgress = nil
@@ -109,7 +119,7 @@ struct Home: View {
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw Failure("Select a file. For folders, use Compress in Files first.")
                 }
-                try await client.send(url, progress: progress)
+                try await client.send(url, onReconnect: showReconnecting, progress: progress)
             }
             return "Sent \(urls.count) to PC"
         }
@@ -119,6 +129,7 @@ struct Home: View {
         guard !providers.isEmpty else { return }
         run {
             let client = try await connectedPC()
+            defer { try? rememberAddress(client.peer) }
             for (index, provider) in providers.enumerated() {
                 try Task.checkCancellation()
                 latestProgress = nil
@@ -127,7 +138,7 @@ struct Home: View {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: dir) }
                 let file = try await stageMedia(provider, in: dir)
-                try await client.send(file, progress: progress)
+                try await client.send(file, onReconnect: showReconnecting, progress: progress)
             }
             return "Sent \(providers.count) to PC"
         }
@@ -138,8 +149,9 @@ struct Home: View {
         guard !host.isEmpty else { return }
         run {
             let client = try await connectedPC()
+            defer { try? rememberAddress(client.peer) }
             let n: Int
-            do { n = try await client.collect(progress: progress) }
+            do { n = try await client.collect(onReconnect: showReconnecting, progress: progress) }
             catch TransferPermission.receivingDisabled { return "This iPhone can send to the PC. Receiving is disabled on Windows." }
             if Peer.localOnly && n > 0 { return "Saved \(n) in Relay. Tap a received file to export it." }
             return n == 0 ? "Up to date" : "Saved \(n) to Files → On My iPhone → Relay"

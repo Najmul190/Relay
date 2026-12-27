@@ -51,7 +51,9 @@ final class ShareViewController: UIViewController {
                     defer { try? FileManager.default.removeItem(at:dir) }
                     let url = try await stage(provider,in:dir)
                     try Task.checkCancellation()
-                    try await client.send(url) { progress in
+                    try await client.send(url, onReconnect: {
+                        self.status.text = "Reconnecting to your PC…"
+                    }) { progress in
                         let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
                         self.status.text = "\(progress.name) · \(percent)%"
                     }

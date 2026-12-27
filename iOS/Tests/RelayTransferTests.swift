@@ -166,6 +166,141 @@ final class RelayTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testUploadRediscoversThePCAndChecksItsOffsetBeforeRetrying() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("abcdef".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url); Stub.respond(using: nil) }
+        let original = Peer(host: "192.168.1.2", pin: "paired-pin", key: "paired-key")
+        let newHost = "192.168.1.4"
+        let requests = OSAllocatedUnfairLock(initialState: (count: 0, uploadPath: ""))
+        Stub.respond { request in
+            let step = requests.withLock { state in
+                defer { state.count += 1 }
+                if state.count == 0 { state.uploadPath = request.url?.path ?? "" }
+                return state
+            }
+            let offset = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                .queryItems?.first(where: { $0.name == "offset" })?.value
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer paired-key")
+            switch step.count {
+            case 0:
+                XCTAssertEqual(request.url?.host, original.host)
+                XCTAssertEqual(request.httpMethod, "GET")
+                return Reply(status: 200, data: Data("0".utf8))
+            case 1:
+                XCTAssertEqual(request.url?.path, step.uploadPath)
+                XCTAssertEqual(request.httpMethod, "PUT")
+                XCTAssertEqual(offset, "0")
+                return Reply(status: 0, networkError: .networkConnectionLost)
+            case 2:
+                XCTAssertEqual(request.url?.host, original.host)
+                XCTAssertEqual(request.url?.path, "/health")
+                return Reply(status: 0, networkError: .cannotConnectToHost)
+            case 3:
+                XCTAssertEqual(request.url?.host, newHost)
+                XCTAssertEqual(request.url?.path, "/health")
+                return Reply(status: 204)
+            case 4:
+                XCTAssertEqual(request.url?.host, newHost)
+                XCTAssertEqual(request.url?.path, step.uploadPath)
+                XCTAssertEqual(request.httpMethod, "GET")
+                return Reply(status: 200, data: Data("3".utf8))
+            case 5:
+                XCTAssertEqual(request.url?.host, newHost)
+                XCTAssertEqual(request.url?.path, step.uploadPath)
+                XCTAssertEqual(request.httpMethod, "PUT")
+                XCTAssertEqual(offset, "3")
+                return Reply(status: 200)
+            default:
+                XCTFail("Unexpected recovery request")
+                return Reply(status: 500)
+            }
+        }
+        let client = try Transfer(original, configuration: Self.configuration(), discover: { [newHost] })
+        var reconnects = 0
+        var completed: Int64?
+        try await client.send(url, onReconnect: { reconnects += 1 }) { completed = $0.completed }
+        XCTAssertEqual(requests.withLock { $0.count }, 6)
+        XCTAssertEqual(client.peer.host, newHost)
+        XCTAssertEqual(client.peer.pin, original.pin)
+        XCTAssertEqual(reconnects, 1)
+        XCTAssertEqual(completed, 6)
+    }
+
+    @MainActor
+    func testDownloadRecoversItsRangeAndAcknowledgementWithoutSavingTwice() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let inbox = root.appendingPathComponent("inbox")
+        let staging = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); Stub.respond(using: nil) }
+
+        let id = UUID().uuidString
+        let path = "/queue/" + id
+        try Data("a".utf8).write(to: staging.appendingPathComponent(id))
+        let manifest = try JSONSerialization.data(withJSONObject: [
+            ["id": id, "size": 3, "kind": "file", "name": "hello.txt",
+             "sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"]
+        ])
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        Stub.respond { request in
+            let step = requests.withLock { count in defer { count += 1 }; return count }
+            switch step {
+            case 0:
+                XCTAssertEqual(request.url?.path, "/queue")
+                return Reply(status: 200, data: manifest)
+            case 1, 3:
+                XCTAssertEqual(request.url?.path, path)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=1-2")
+                if step == 1 { return Reply(status: 0, networkError: .networkConnectionLost) }
+                return Reply(status: 206, data: Data("bc".utf8), headers: ["Content-Range": "bytes 1-2/3"])
+            case 2, 5:
+                XCTAssertEqual(request.url?.path, "/health")
+                return Reply(status: 204)
+            case 4, 6:
+                XCTAssertEqual(request.url?.path, path)
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                return step == 4 ? Reply(status: 0, networkError: .networkConnectionLost) : Reply(status: 200)
+            default:
+                XCTFail("Unexpected download request")
+                return Reply(status: 500)
+            }
+        }
+        var reconnects = 0
+        let count = try await transfer().collect(into: inbox, staging: staging, onReconnect: { reconnects += 1 }) { _ in }
+        XCTAssertEqual(requests.withLock { $0 }, 7)
+        XCTAssertEqual(reconnects, 2)
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(try Data(contentsOf: inbox.appendingPathComponent("hello.txt")), Data("abc".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path), ["hello.txt"])
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+    }
+
+    @MainActor
+    func testAnInterruptedTransferStopsIfThePairingWasRevoked() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); Stub.respond(using: nil) }
+        Stub.respond { request in
+            if request.url?.path == "/queue" { return Reply(status: 0, networkError: .networkConnectionLost) }
+            XCTAssertEqual(request.url?.path, "/health")
+            return Reply(status: 401)
+        }
+        let client = try Transfer(Peer(host: "192.168.1.2", pin: "paired-pin", key: "paired-key"),
+                                  configuration: Self.configuration(), discover: {
+            XCTFail("Revocation should stop mid-transfer discovery")
+            return []
+        })
+        do {
+            _ = try await client.collect(into: root, staging: root) { _ in }
+            XCTFail("Expected the revoked pairing to stop the transfer")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("revoked"))
+        }
+    }
+
+    @MainActor
     func testRetryAcknowledgesAFileAlreadyMovedWithoutDownloadingItAgain() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let inbox = root.appendingPathComponent("inbox")
