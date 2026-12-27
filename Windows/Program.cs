@@ -1,18 +1,9 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
-using System.Net.NetworkInformation;
 using Microsoft.Win32;
-using QRCoder;
 using FormsApp = System.Windows.Forms.Application;
 
 static class Program
 {
-    sealed record PairingAddress(IPAddress Address, string Adapter, bool HasGateway)
-    {
-        public override string ToString() => $"{Adapter} · {Address}";
-    }
-
     [STAThread]
     static void Main(string[] args)
     {
@@ -95,93 +86,7 @@ static class Program
                 $"{devices} paired · {hub.PendingCount()} pending";
         };
         menu.Items.Add(new ToolStripSeparator());
-        void Pair()
-        {
-            var options = NetworkInterface.GetAllNetworkInterfaces()
-                .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
-                .SelectMany(adapter =>
-                {
-                    var properties = adapter.GetIPProperties();
-                    bool hasGateway = properties.GatewayAddresses.Any(gateway =>
-                        gateway.Address.AddressFamily == AddressFamily.InterNetwork && !gateway.Address.Equals(IPAddress.Any));
-                    return properties.UnicastAddresses.Select(entry => new PairingAddress(entry.Address, adapter.Name, hasGateway));
-                })
-                .Where(option => Hub.IsLocalAddress(option.Address) && !IPAddress.IsLoopback(option.Address))
-                .OrderByDescending(option => option.HasGateway)
-                .ThenBy(option => option.Adapter)
-                .ToArray();
-            if (options.Length == 0)
-            {
-                MessageBox.Show("Connect to a private Wi-Fi or Ethernet network first.", "Pair iPhone");
-                return;
-            }
-            using var window = new Form
-            {
-                Text = "Pair iPhone · Relay", ClientSize = new Size(440, 515),
-                StartPosition = FormStartPosition.CenterScreen, AutoScaleMode = AutoScaleMode.Dpi,
-                MinimumSize = new Size(400, 450), ShowInTaskbar = false
-            };
-            var addresses = new ComboBox { Dock = DockStyle.Fill,
-                DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Windows network address" };
-            var picture = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom,
-                AccessibleName = "Pairing QR code", Margin = new Padding(10) };
-            var instructions = new Label { Text = "On your iPhone, open Relay and tap Scan QR code.", AutoSize = true };
-            var statusLabel = new Label { AutoSize = true, AccessibleName = "Pairing code expiration" };
-            var renew = new Button { Text = "Get a new code", AutoSize = true };
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(22) };
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(instructions, 0, 0);
-            layout.Controls.Add(addresses, 0, 1);
-            layout.Controls.Add(picture, 0, 2);
-            layout.Controls.Add(statusLabel, 0, 3);
-            layout.Controls.Add(renew, 0, 4);
-            window.Controls.Add(layout);
-            DateTime expiresAt = default;
-            void GenerateCode()
-            {
-                if (addresses.SelectedItem is not PairingAddress selected) return;
-                var json = hub.Invite(selected.Address.ToString());
-                expiresAt = DateTime.UtcNow + Hub.InviteLifetime;
-                using var data = QRCodeGenerator.GenerateQrCode(json, QRCodeGenerator.ECCLevel.M);
-                using var code = new PngByteQRCode(data);
-                using var stream = new MemoryStream(code.GetGraphic(8));
-                using var bitmap = Image.FromStream(stream);
-                picture.Image?.Dispose();
-                picture.Image = new Bitmap(bitmap);
-                statusLabel.Text = "Waiting for your iPhone";
-            }
-            addresses.Items.AddRange(options);
-            addresses.SelectedIndexChanged += (_, _) => GenerateCode();
-            renew.Click += (_, _) => GenerateCode();
-            using var timer = new System.Windows.Forms.Timer { Interval = 500 };
-            timer.Tick += (_, _) =>
-            {
-                if (hub.InviteAccepted) { window.Close(); return; }
-                var remaining = expiresAt - DateTime.UtcNow;
-                if (remaining <= TimeSpan.Zero)
-                {
-                    statusLabel.Text = "Code expired. Get a new code to continue.";
-                    picture.Image?.Dispose();
-                    picture.Image = null;
-                }
-                else statusLabel.Text = $"Code expires in {remaining.Minutes}:{remaining.Seconds:00}";
-            };
-            try
-            {
-                addresses.SelectedIndex = 0;
-                timer.Start();
-                window.ShowDialog();
-            }
-            finally
-            {
-                hub.Cancel();
-                picture.Image?.Dispose();
-            }
-        }
+        void Pair(IWin32Window? owner) => PairingWindow.Open(hub, owner);
         void Attempt(Action action)
         {
             try {action();} catch(Exception ex){MessageBox.Show(ex.Message,"Relay");}
@@ -202,7 +107,7 @@ static class Program
             {
                 var window = new TransferWindow(hub, owner => Attempt(() =>
                 {
-                    if (hub.Phones().Length == 0) Pair();
+                    if (hub.Phones().Length == 0) Pair(owner);
                     else PhoneWindows.Manage(hub, Pair, owner);
                 }));
                 transfers = window;
@@ -216,7 +121,7 @@ static class Program
             transfers.Activate();
         }
         menu.Items.Add("Open Relay", null, (_, _) => Attempt(OpenTransfers)).Font = new Font(SystemFonts.MenuFont!, FontStyle.Bold);
-        menu.Items.Add("Pair iPhone…",null,(_,_)=>Attempt(Pair));
+        menu.Items.Add("Pair iPhone…",null,(_,_)=>Attempt(() => Pair(null)));
         menu.Items.Add("Open received files",null,(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true}));
         menu.Items.Add("Send files…",null,async (_,_)=>{
             using var dialog=new OpenFileDialog {Multiselect=true};

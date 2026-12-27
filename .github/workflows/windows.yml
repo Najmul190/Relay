@@ -36,7 +36,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: Relay-Windows-UI
-          path: Relay-Windows.png
+          path: Relay-Windows*.png
           if-no-files-found: error
       - name: Benchmark the tray receiver
         shell: pwsh

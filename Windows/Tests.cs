@@ -26,12 +26,7 @@ static class Tests
                 throw new InvalidOperationException("The window should display active receive progress.");
             window.ShowReceived("Incoming.txt");
             if (progress.Visible) throw new InvalidOperationException("The progress bar should hide after delivery.");
-            if (screenshot != null)
-            {
-                using var frame = new Bitmap(window.Width, window.Height);
-                window.DrawToBitmap(frame, window.Bounds with { X = 0, Y = 0 });
-                frame.Save(screenshot, System.Drawing.Imaging.ImageFormat.Png);
-            }
+            if (screenshot != null) Capture(window, screenshot);
             var original = hub.Phones().Single();
             hub.SetAccess(original, PhoneAccess.SendOnly);
             window.RefreshTransfers();
@@ -69,6 +64,18 @@ static class Tests
                     var submit = (Button)chooser.AcceptButton!;
                     if (choices.SelectedIndex != -1 || submit.Enabled)
                         throw new InvalidOperationException("Multiple phones must require an explicit recipient.");
+                    if (chooser.ActiveControl != choices || chooser.CancelButton is not Button { DialogResult: DialogResult.Cancel })
+                        throw new InvalidOperationException("The chooser should focus the recipient and provide an Escape action.");
+                    RelayTheme.Apply(chooser, RelayAppearance.Dark, null, submit);
+                    if (chooser.BackColor.GetBrightness() >= 0.4 || choices.ForeColor.GetBrightness() <= 0.6)
+                        throw new InvalidOperationException("The chooser should use readable dark colors.");
+                    if (screenshot != null) Capture(chooser, DialogScreenshot(screenshot, "Recipient"));
+                    RelayTheme.Apply(chooser, RelayAppearance.HighContrast, null, submit);
+                    if (choices.BackColor.ToArgb() != SystemColors.Window.ToArgb() ||
+                        choices.ForeColor.ToArgb() != SystemColors.WindowText.ToArgb() ||
+                        submit.FlatStyle != FlatStyle.System)
+                        throw new InvalidOperationException("High contrast should use Windows colors and native buttons.");
+                    RelayTheme.Apply(chooser, RelayTheme.Current(), null, submit);
                     choices.SelectedItem = choices.Items.Cast<TrustedPhone>().Single(phone => phone.Id == other);
                     submit.PerformClick();
                 }
@@ -78,6 +85,7 @@ static class Tests
             var selected = PhoneWindows.Select(hub, window);
             if (selectionError != null) throw selectionError;
             if (selected?.Id != other) throw new InvalidOperationException("The selected iPhone should be the only destination.");
+            TestPhoneDialogs(hub, window, original.Id, screenshot);
             ExpectMissing(() => hub.Enqueue(Path.Combine(root.FullName, "Missing.txt"), selected));
             window.RefreshTransfers();
             var failure = list.Items.Cast<ListViewItem>().Single(row => row.SubItems[1].Text == "Failed");
@@ -89,6 +97,67 @@ static class Tests
             window.Close();
         }
         finally { root.Delete(true); }
+    }
+
+    static void TestPhoneDialogs(Hub hub, Form owner, string originalId, string? screenshot)
+    {
+        Exception? failure = null;
+        using var timer = new System.Windows.Forms.Timer { Interval = 100 };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = Application.OpenForms.Cast<Form>().SingleOrDefault(form => form.Text == "Paired iPhones · Relay");
+            if (dialog == null) return;
+            timer.Stop();
+            try
+            {
+                var layout = (TableLayoutPanel)dialog.Controls[0];
+                var choices = layout.Controls.OfType<ComboBox>().Single(combo => combo.AccessibleName == "Paired iPhones");
+                if (dialog.ActiveControl != choices)
+                    throw new InvalidOperationException("Device management should open with keyboard focus on the phone list.");
+                choices.SelectedItem = choices.Items.Cast<TrustedPhone>().Single(phone => phone.Id == originalId);
+                var name = layout.Controls.OfType<TextBox>().Single();
+                var rename = layout.Controls.OfType<FlowLayoutPanel>().SelectMany(row => row.Controls.OfType<Button>())
+                    .Single(button => button.Text == "Save &name");
+                if (rename.Enabled) throw new InvalidOperationException("An unchanged name should not need saving.");
+                name.Text = "Hallway iPhone";
+                rename.PerformClick();
+                if (hub.Phones().Single(phone => phone.Id == originalId).Name != "Hallway iPhone")
+                    throw new InvalidOperationException("Saving an edited name did not update the selected phone.");
+                RelayTheme.Apply(dialog, RelayAppearance.Dark);
+                if (screenshot != null) Capture(dialog, DialogScreenshot(screenshot, "Devices"));
+            }
+            catch (Exception error) { failure = error; }
+            finally { dialog.Close(); }
+        };
+        timer.Start();
+        PhoneWindows.Manage(hub, _ => throw new InvalidOperationException("Unexpected pairing"), owner);
+        if (failure != null) throw failure;
+
+        using var pairing = new PairingWindow(hub, [new PairingWindow.Address(IPAddress.Parse("192.168.50.2"), "Test Ethernet", true)]);
+        pairing.Prepare();
+        pairing.Shown += (_, _) => pairing.BeginInvoke(() =>
+        {
+            try
+            {
+                if (!pairing.HasCode || pairing.ActiveControl?.AccessibleName != "Windows network address" ||
+                    pairing.CancelButton is not Button { DialogResult: DialogResult.Cancel })
+                    throw new InvalidOperationException("Pairing should display a QR code and support keyboard selection and Escape.");
+                pairing.CancelButton.PerformClick();
+            }
+            catch (Exception error) { failure = error; pairing.Close(); }
+        });
+        pairing.ShowDialog(owner);
+        if (failure != null) throw failure;
+    }
+
+    static string DialogScreenshot(string path, string name) =>
+        Path.Combine(Path.GetDirectoryName(path) ?? "", Path.GetFileNameWithoutExtension(path) + "-" + name + ".png");
+
+    static void Capture(Form window, string path)
+    {
+        using var frame = new Bitmap(window.Width, window.Height);
+        window.DrawToBitmap(frame, new Rectangle(0, 0, window.Width, window.Height));
+        frame.Save(path, System.Drawing.Imaging.ImageFormat.Png);
     }
 
     public static async Task Run()

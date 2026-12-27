@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using Microsoft.Win32;
 
 sealed class TransferWindow : Form
 {
@@ -27,9 +25,6 @@ sealed class TransferWindow : Form
     TrustedPhone[] devices = [];
     bool copying;
     bool hasHistory;
-
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
     public TransferWindow(Hub hub, Action<IWin32Window> managePhones)
     {
@@ -171,30 +166,7 @@ sealed class TransferWindow : Form
             - transfers.Columns[2].Width - transfers.Columns[3].Width;
     }
 
-    void ApplyTheme()
-    {
-        bool highContrast = SystemInformation.HighContrast;
-        bool dark = !highContrast && Registry.GetValue(
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-            "AppsUseLightTheme", 1) is 0;
-        var accent = dark ? Color.FromArgb(48, 198, 174) : Color.FromArgb(0, 102, 91);
-        BackColor = highContrast ? SystemColors.Control : dark ? Color.FromArgb(26, 30, 33) : Color.FromArgb(244, 247, 247);
-        ForeColor = highContrast ? SystemColors.ControlText : dark ? Color.FromArgb(234, 241, 240) : Color.FromArgb(23, 43, 43);
-        title.ForeColor = highContrast ? SystemColors.ControlText : accent;
-        transfers.BackColor = highContrast ? SystemColors.Window : dark ? Color.FromArgb(35, 40, 44) : Color.White;
-        transfers.ForeColor = highContrast ? SystemColors.WindowText : ForeColor;
-        transfers.OwnerDraw = !highContrast;
-        foreach (var button in new[] { send, folder, pair, open, cancel, retry, clear })
-        {
-            button.FlatStyle = highContrast ? FlatStyle.System : FlatStyle.Flat;
-            if (highContrast) { button.UseVisualStyleBackColor = true; continue; }
-            button.FlatAppearance.BorderColor = accent;
-            button.BackColor = button == send || button == pair ? accent : BackColor;
-            button.ForeColor = button == send || button == pair ? (dark ? BackColor : Color.White) : ForeColor;
-        }
-        int darkTitle = dark ? 1 : 0;
-        DwmSetWindowAttribute(Handle, 20, ref darkTitle, sizeof(int));
-    }
+    void ApplyTheme() => RelayTheme.Apply(this, RelayTheme.Current(), title, send, pair);
 
     object? Selection => transfers.SelectedItems.Count == 0 ? null : transfers.SelectedItems[0].Tag;
 
