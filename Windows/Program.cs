@@ -43,7 +43,7 @@ static class Program
             hub.Received += name => ui.Post(_ =>
             {
                 tray.ShowBalloonTip(2500, "Saved to Downloads · Relay", name, ToolTipIcon.Info);
-                transfers?.RefreshTransfers();
+                transfers?.ShowReceived(name);
             }, null);
         }
         tray.BalloonTipClicked+=(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true});
@@ -87,7 +87,11 @@ static class Program
         {
             if (transfers is not { IsDisposed: false })
             {
-                transfers = new TransferWindow(hub, () => Attempt(Pair));
+                var window = new TransferWindow(hub, () => Attempt(Pair));
+                transfers = window;
+                void Receive(ReceiveProgress progress) => ui.Post(_ => window.ShowReceiveProgress(progress), null);
+                hub.Receiving += Receive;
+                window.FormClosed += (_, _) => hub.Receiving -= Receive;
                 transfers.Show();
             }
             if (transfers.WindowState == FormWindowState.Minimized)

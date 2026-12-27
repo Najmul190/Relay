@@ -9,6 +9,10 @@ sealed class TransferWindow : Form
     readonly Dictionary<string, FailedSend> failures = new(StringComparer.OrdinalIgnoreCase);
     readonly Label connection = new() { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
     readonly Label feedback = new() { AutoSize = true, MaximumSize = new Size(600, 0) };
+    readonly Label incoming = new() { AutoSize = true, MaximumSize = new Size(640, 0), Visible = false };
+    readonly ProgressBar receiveBar = new() { Dock = DockStyle.Top, Maximum = 100, Visible = false };
+    readonly System.Windows.Forms.Timer staleProgress = new() { Interval = 25000 };
+    bool hasReceiveProgress;
     readonly ListView transfers = new()
     {
         View = View.Details, Dock = DockStyle.Fill, FullRowSelect = true,
@@ -43,7 +47,9 @@ sealed class TransferWindow : Form
         transfers.Columns.Add("Size", 100);
         transfers.Columns.Add("Date", 155);
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22), ColumnCount = 1, RowCount = 6 };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22), ColumnCount = 1, RowCount = 8 };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -61,8 +67,10 @@ sealed class TransferWindow : Form
         layout.Controls.Add(connection, 0, 1);
         layout.Controls.Add(actions, 0, 2);
         layout.Controls.Add(feedback, 0, 3);
-        layout.Controls.Add(transfers, 0, 4);
-        layout.Controls.Add(footer, 0, 5);
+        layout.Controls.Add(incoming, 0, 4);
+        layout.Controls.Add(receiveBar, 0, 5);
+        layout.Controls.Add(transfers, 0, 6);
+        layout.Controls.Add(footer, 0, 7);
         Controls.Add(layout);
 
         pair.Click += (_, _) => { pairPhone(); RefreshTransfers(); };
@@ -129,7 +137,13 @@ sealed class TransferWindow : Form
         transfers.DrawSubItem += (_, e) => e.DrawDefault = true;
         Activated += (_, _) => { ApplyTheme(); RefreshTransfers(); };
         Shown += (_, _) => { ApplyTheme(); ResizeColumns(); };
-        FormClosed += (_, _) => title.Font.Dispose();
+        staleProgress.Tick += (_, _) =>
+        {
+            staleProgress.Stop();
+            receiveBar.Visible = false;
+            incoming.Text = "Transfer paused. Select the same file on your iPhone to resume.";
+        };
+        FormClosed += (_, _) => { staleProgress.Dispose(); title.Font.Dispose(); };
     }
 
     void ResizeColumns()
@@ -178,6 +192,39 @@ sealed class TransferWindow : Form
         pair.Visible = !paired;
         cancel.Enabled = Selection is Item;
         retry.Enabled = paired && !copying && Selection is FailedSend;
+    }
+
+    public void ShowReceiveProgress(ReceiveProgress progress)
+    {
+        if (IsDisposed) return;
+        hasReceiveProgress = true;
+        incoming.Visible = receiveBar.Visible = true;
+        receiveBar.Value = progress.Total == 0 ? 100 : Math.Clamp((int)(100d * progress.Completed / progress.Total), 0, 100);
+        if (progress.Completed == progress.Total)
+        {
+            incoming.Text = $"Saving {progress.Name}…";
+        }
+        else
+        {
+            var rate = $"{progress.BytesPerSecond / 1048576:N1} MB/s";
+            var remaining = (progress.Total - progress.Completed) / Math.Max(1, progress.BytesPerSecond);
+            var eta = remaining <= 36000 ? $" · about {TimeSpan.FromSeconds(remaining):h\\:mm\\:ss} left" : "";
+            incoming.Text = $"Receiving {progress.Name} · {receiveBar.Value}% · {rate}{eta}";
+        }
+        staleProgress.Stop();
+        staleProgress.Start();
+    }
+
+    public void ShowReceived(string name)
+    {
+        if (IsDisposed) return;
+        if (hasReceiveProgress)
+        {
+            staleProgress.Stop();
+            receiveBar.Visible = false;
+            incoming.Text = $"Received {name}";
+        }
+        RefreshTransfers();
     }
 
     public void RefreshTransfers()

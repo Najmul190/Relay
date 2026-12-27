@@ -3,16 +3,17 @@ import UniformTypeIdentifiers
 
 final class ShareViewController: UIViewController {
     private let status = UILabel()
+    private let close = UIButton(type: .system)
     private var started = false
+    private var transferTask: Task<Void, Never>?
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         status.text = "Preparing transfer…"
         status.textAlignment = .center
         status.numberOfLines = 0
-        let close = UIButton(type:.system)
-        close.setTitle("Close",for:.normal)
-        close.addTarget(self,action:#selector(finish),for:.touchUpInside)
+        close.setTitle("Cancel transfer",for:.normal)
+        close.addTarget(self,action:#selector(closePressed),for:.touchUpInside)
         let stack = UIStackView(arrangedSubviews:[status,close])
         stack.axis = .vertical; stack.spacing = 24
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -20,29 +21,47 @@ final class ShareViewController: UIViewController {
         NSLayoutConstraint.activate([stack.centerYAnchor.constraint(equalTo:view.centerYAnchor),
             stack.centerXAnchor.constraint(equalTo:view.centerXAnchor),stack.widthAnchor.constraint(equalTo:view.widthAnchor,multiplier:0.85)])
     }
-    @objc private func finish() { extensionContext?.completeRequest(returningItems:nil) }
+    @objc private func closePressed() {
+        if let transferTask {
+            transferTask.cancel()
+            close.isEnabled = false
+            status.text = "Stopping…"
+        } else {
+            extensionContext?.completeRequest(returningItems: nil)
+        }
+    }
     override func viewDidAppear(_ animated:Bool) {
         super.viewDidAppear(animated)
         guard !started else { return }
         started = true
-        Task {
+        transferTask = Task {
+            defer {
+                transferTask = nil
+                close.isEnabled = true
+                close.setTitle("Close", for: .normal)
+            }
             do {
                 let client = try Transfer(Peer.load())
                 let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
                 guard !providers.isEmpty else { throw Failure("Nothing to send.") }
                 for provider in providers {
+                    try Task.checkCancellation()
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                     try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
                     defer { try? FileManager.default.removeItem(at:dir) }
                     let url = try await stage(provider,in:dir)
+                    try Task.checkCancellation()
                     try await client.send(url) { progress in
                         let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
                         self.status.text = "\(progress.name) · \(percent)%"
                     }
                 }
                 status.text = "Saved on PC"
-                try? await Task.sleep(nanoseconds:600_000_000)
-                finish()
+                close.isEnabled = false
+                try await Task.sleep(for: .milliseconds(600))
+                extensionContext?.completeRequest(returningItems: nil)
+            } catch is CancellationError {
+                status.text = "Transfer stopped."
             } catch { status.text = error.localizedDescription }
         }
     }

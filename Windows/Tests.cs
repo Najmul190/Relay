@@ -20,6 +20,12 @@ static class Tests
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Waiting" ||
                 list.Items[1].SubItems[1].Text != "Received")
                 throw new InvalidOperationException("Expected the transfer window to display a pending and a received file.");
+            var progress = window.Controls[0].Controls.OfType<ProgressBar>().Single();
+            window.ShowReceiveProgress(new ReceiveProgress("Incoming.txt", 5, 10, 1));
+            if (!progress.Visible || progress.Value != 50)
+                throw new InvalidOperationException("The window should display active receive progress.");
+            window.ShowReceived("Incoming.txt");
+            if (progress.Visible) throw new InvalidOperationException("The progress bar should hide after delivery.");
             if (screenshot != null)
             {
                 using var frame = new Bitmap(window.Width, window.Height);

@@ -7,6 +7,7 @@ using System.Buffers;
 
 record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
 record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc);
+record ReceiveProgress(string Name, long Completed, long Total, double BytesPerSecond);
 class Hub
 {
     public const int Port = 48731;
@@ -15,6 +16,7 @@ class Hub
     readonly string history;
     public event Action<string>? Received;
     public event Action? QueueChanged;
+    public event Action<ReceiveProgress>? Receiving;
     readonly object gate = new();
     readonly SemaphoreSlim writer = new(1);
     readonly Lazy<X509Certificate2> identity;
@@ -297,7 +299,13 @@ class Hub
             {
                 if(file.Length!=offset) return Results.Conflict();
                 file.Position=offset;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 await request.Body.CopyToAsync(file,request.HttpContext.RequestAborted);
+                if (Receiving is { } report)
+                {
+                    var seconds = Math.Max(0.001, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds);
+                    report(new ReceiveProgress(name, file.Length, size, (file.Length - offset) / seconds));
+                }
                 if(file.Length!=size) return Results.Ok();
                 file.Flush(flushToDisk: true);
             }

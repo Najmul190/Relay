@@ -290,7 +290,11 @@ struct Home: View {
                     let completed = ByteCountFormatter.string(fromByteCount: value.completed, countStyle: .file)
                     let total = ByteCountFormatter.string(fromByteCount: value.total, countStyle: .file)
                     let speed = ByteCountFormatter.string(fromByteCount: Int64(value.bytesPerSecond), countStyle: .file)
-                    Text("\(completed) of \(total) · \(speed)/s")
+                    let remaining = Double(value.total - value.completed) / max(value.bytesPerSecond, 1)
+                    let eta = remaining > 1 && remaining < 36_000
+                        ? " · about \(Duration.seconds(remaining).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 1))) left"
+                        : ""
+                    Text("\(completed) of \(total) · \(speed)/s\(eta)")
                         .font(.caption.monospacedDigit())
                 }
             } else if busy {
