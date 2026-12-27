@@ -21,7 +21,7 @@ struct Home: View {
     @State private var picker: Picker?
     @State private var task: Task<Void, Never>?
     @State private var checkingDeliveries = false
-    @State private var pendingForegroundPickup = false
+    @State private var foregroundPickup = ForegroundPickup()
     @State private var canCancel = true
     @State private var latestProgress: TransferProgress?
     @State private var checkingFile = false
@@ -159,12 +159,13 @@ struct Home: View {
             return "Sent \(providers.count) to PC"
         }
     }
-    private func requestForegroundPickup() {
-        guard !host.isEmpty, !checkingDeliveries else { return }
-        if canCheckDeliveries {
-            collect(preserveEmptyResult: pendingForegroundPickup)
-        } else {
-            pendingForegroundPickup = true
+    private func updateForegroundPickup(_ phase: ScenePhase) {
+        if phase == .background {
+            foregroundPickup.enteredBackground()
+        } else if phase == .active,
+                  let action = foregroundPickup.becameActive(hasPairing: !host.isEmpty, alreadyChecking: checkingDeliveries,
+                                                             ready: canCheckDeliveries) {
+            collect(preserveEmptyResult: action == .checkKeepingStatus)
         }
     }
 
@@ -172,7 +173,7 @@ struct Home: View {
 
     private func collect(preserveEmptyResult: Bool) {
         guard canCheckDeliveries else { return }
-        pendingForegroundPickup = false
+        foregroundPickup.clearDeferredCheck()
         refresh()
         guard !host.isEmpty else { return }
         let previousMessage = message
@@ -293,9 +294,9 @@ struct Home: View {
                 await task?.value
             }
             .onAppear { refresh() }
-            .onChange(of: phase, initial: true) { _, state in if state == .active { requestForegroundPickup() } }
+            .onChange(of: phase, initial: true) { _, state in updateForegroundPickup(state) }
             .onChange(of: canCheckDeliveries) { _, ready in
-                if ready && pendingForegroundPickup { collect(preserveEmptyResult: true) }
+                if ready && foregroundPickup.takeDeferredCheck() { collect(preserveEmptyResult: true) }
             }
             .quickLookPreview($preview)
             .sheet(item: $receivedLink, content: webLinkSheet)
@@ -553,7 +554,7 @@ struct Home: View {
                 try? FileManager.default.removeItem(at: pending)
             }
             host = ""
-            pendingForegroundPickup = false
+            foregroundPickup.clearDeferredCheck()
             addressDraft = ""
             failed = false
             message = "PC removed"
