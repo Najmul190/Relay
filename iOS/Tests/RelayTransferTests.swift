@@ -562,13 +562,33 @@ final class RelayTransferTests: XCTestCase {
             return Reply(status: 206, data: Data("xyz".utf8), headers: ["Content-Range": "bytes 0-2/3"])
         }
         var unavailable = 0
-        let count = try await transfer().collect(into: inbox, staging: staging, onUnavailable: { unavailable += 1 }) { _ in }
+        let count = try await transfer().collect(into: inbox, staging: staging, onUnavailable: { unavailable += $0 }) { _ in }
         XCTAssertEqual(count, 1)
         XCTAssertEqual(unavailable, 1)
         XCTAssertEqual(try Data(contentsOf: partial), Data("a".utf8))
         XCTAssertEqual(try Data(contentsOf: inbox.appendingPathComponent("Next.txt")), Data("xyz".utf8))
 
-        let restored = try JSONSerialization.data(withJSONObject: [firstItem])
+        let cancelled = staging.appendingPathComponent(UUID().uuidString)
+        try Data("cancelled".utf8).write(to: cancelled)
+        let unavailableManifest = try JSONSerialization.data(withJSONObject: [
+            "files": [[String: Any]](), "unavailable": [first]
+        ] as [String: Any])
+        Stub.respond { request in
+            XCTAssertEqual(request.url?.path, "/queue")
+            XCTAssertEqual(request.url?.query, "includeUnavailable=1")
+            return Reply(status: 200, data: unavailableManifest)
+        }
+        let skipped = try await transfer().collect(into: inbox, staging: staging, onUnavailable: { unavailable += $0 }) { _ in
+            XCTFail("An unavailable delivery should not request a range.")
+        }
+        XCTAssertEqual(skipped, 0)
+        XCTAssertEqual(unavailable, 2)
+        XCTAssertEqual(try Data(contentsOf: partial), Data("a".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cancelled.path))
+
+        let restored = try JSONSerialization.data(withJSONObject: [
+            "files": [firstItem], "unavailable": [String]()
+        ] as [String: Any])
         Stub.respond { request in
             if request.url?.path == "/queue" { return Reply(status: 200, data: restored) }
             XCTAssertEqual(request.url?.path, "/queue/" + first)

@@ -1014,7 +1014,8 @@ static class Tests
 
     static async Task TestUnavailableQueueEntries(Hub hub, HttpClient client, string owner, Item healthy)
     {
-        var unreadable = Path.Combine(hub.Queue, $"{Guid.NewGuid()}.{owner}.json");
+        var unreadableId = Guid.NewGuid();
+        var unreadable = Path.Combine(hub.Queue, $"{unreadableId}.{owner}.json");
         var missing = new Item(Guid.NewGuid(), "Missing.txt", 1, "file");
         var missingRecord = Path.Combine(hub.Queue, $"{missing.Id}.{owner}.json");
         var incomplete = new Item(Guid.NewGuid(), "Incomplete.txt", 6, "file");
@@ -1033,6 +1034,12 @@ static class Tests
             var manifest = await client.GetFromJsonAsync<Item[]>("/queue");
             if (manifest?.Single() != healthy || await client.GetStringAsync("/queue/" + healthy.Id) != "abcdef")
                 throw new InvalidOperationException("The phone should still be able to read the healthy delivery.");
+            using var details = await client.GetFromJsonAsync<JsonDocument>("/queue?includeUnavailable=1");
+            var detailedFiles = details!.RootElement.GetProperty("files").Deserialize<Item[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            var unavailableIds = details.RootElement.GetProperty("unavailable").Deserialize<Guid[]>();
+            if (detailedFiles?.Single() != healthy || unavailableIds?.Length != 3 ||
+                !unavailableIds.ToHashSet().SetEquals([unreadableId, missing.Id, incomplete.Id]))
+                throw new InvalidOperationException("The detailed manifest should identify unavailable deliveries without publishing their metadata.");
             async Task ExpectUnavailable(Guid id)
             {
                 using var response = await client.GetAsync("/queue/" + id);

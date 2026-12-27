@@ -249,6 +249,12 @@ struct Item: Decodable {
     let size: Int64
     let sha256: String?
 }
+
+private struct DeliveryManifest: Decodable {
+    let files: [Item]
+    let unavailable: Set<UUID>
+}
+
 final class Transfer {
     private let endpoint: OSAllocatedUnfairLock<Peer>
     private let discover: @MainActor () async -> [String]
@@ -562,7 +568,7 @@ final class Transfer {
     }
 
     func collect(onReconnect: @MainActor () -> Void = {}, onSaved: @MainActor (URL) -> Void = { _ in },
-                 onUnavailable: @MainActor () -> Void = {},
+                 onUnavailable: @MainActor (Int) -> Void = { _ in },
                  progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
@@ -573,23 +579,34 @@ final class Transfer {
 
     func collect(into docs: URL, staging: URL, onReconnect: @MainActor () -> Void = {},
                  onSaved: @MainActor (URL) -> Void = { _ in },
-                 onUnavailable: @MainActor () -> Void = {},
+                 onUnavailable: @MainActor (Int) -> Void = { _ in },
                  progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
-        let manifest = try await replayAfterInterruption(onReconnect: onReconnect) { try await call("/queue") }
-        let items = try JSONDecoder().decode([Item].self, from: manifest)
+        let data = try await replayAfterInterruption(onReconnect: onReconnect) {
+            try await call("/queue", query: [URLQueryItem(name: "includeUnavailable", value: "1")])
+        }
+        let decoder = JSONDecoder()
+        let manifest: DeliveryManifest
+        if let files = try? decoder.decode([Item].self, from: data) {
+            manifest = DeliveryManifest(files: files, unavailable: [])
+        } else {
+            manifest = try decoder.decode(DeliveryManifest.self, from: data)
+        }
         var pending = Set<UUID>()
-        for item in items {
+        for item in manifest.files {
             guard let id = UUID(uuidString: item.id), !item.name.contains("/"), !item.name.contains("\0"),
                   !["", ".", ".."].contains(item.name), item.size >= 0 else { throw Failure("Invalid file metadata.") }
             pending.insert(id)
         }
         try Task.checkCancellation()
+        let unavailable = manifest.unavailable.subtracting(pending)
+        pending.formUnion(unavailable)
         if docs.standardizedFileURL != staging.standardizedFileURL {
             discardStaleDownloads(in: staging, pending: pending)
         }
+        if !unavailable.isEmpty { await onUnavailable(unavailable.count) }
         let fm = FileManager.default
         var collected = 0
-        deliveries: for item in items {
+        deliveries: for item in manifest.files {
             try Task.checkCancellation()
             let path = "/queue/"+item.id
             let partial = staging.appendingPathComponent(item.id)
@@ -627,7 +644,7 @@ final class Transfer {
                         try fm.removeItem(at: partial)
                         continue deliveries
                     } catch TransferResponse.deliveryUnavailable {
-                        await onUnavailable()
+                        await onUnavailable(1)
                         continue deliveries
                     }
                     guard data.count == end-offset+1 else { throw Failure("Incomplete download.") }

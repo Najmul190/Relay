@@ -170,7 +170,7 @@ struct Home: View {
                     let entry = ReceivedFile.read(file)
                     files.removeAll { $0.id == entry.id }
                     files.insert(entry, at: files.firstIndex { entry.isNewer(than: $0) } ?? files.endIndex)
-                }, onUnavailable: { unavailable += 1 }, progress: progress)
+                }, onUnavailable: { unavailable += $0 }, progress: progress)
             } catch TransferPermission.receivingDisabled where saved == 0 {
                 return "This iPhone can send to the PC. Receiving is disabled on Windows."
             } catch {

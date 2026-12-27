@@ -112,7 +112,7 @@ class Hub
         }
     }
 
-    Item[] PendingItems(string owner, out int unavailable)
+    Item[] PendingItems(string owner, out int unavailable, List<Guid>? unavailableIds = null)
     {
         unavailable = 0;
         var items = new List<Item>();
@@ -135,6 +135,9 @@ class Hub
                 // Preserve the record and any bytes so the owner can recover them.
             }
             unavailable++;
+            if (unavailableIds != null && Guid.TryParseExact(
+                Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(path)), "D", out var id))
+                unavailableIds.Add(id);
         }
         return items.ToArray();
     }
@@ -618,7 +621,14 @@ class Hub
         app.MapGet("/health", () => Results.NoContent());
         app.MapGet("/queue", (HttpContext c) => {
             var owner = (string)c.Items["owner"]!;
-            lock (gate) return CheckAccess(owner, upload: false) ?? Results.Json(PendingItems(owner, out _));
+            lock (gate)
+            {
+                if (CheckAccess(owner, upload: false) is { } denied) return denied;
+                if (c.Request.Query["includeUnavailable"] != "1") return Results.Json(PendingItems(owner, out _));
+                var unavailable = new List<Guid>();
+                var files = PendingItems(owner, out _, unavailable);
+                return Results.Json(new { files, unavailable });
+            }
         });
         app.MapGet("/queue/{id:guid}",(Guid id,HttpContext c) => {
             var path=Path.Combine(Queue,id.ToString());
