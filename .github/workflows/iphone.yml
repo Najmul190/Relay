@@ -159,7 +159,11 @@ jobs:
         run: |
           if [[ -d RelayUI.xcresult ]]; then
             xcrun xcresulttool get test-results summary --path RelayUI.xcresult |
-              jq -r '.testFailures[]? | "::error::Simulator test failed: \(.testIdentifier // .testName // "unknown test")"'
+              jq -r '.testFailures[]? |
+                (.testName // (.testIdentifier | strings) // .testIdentifierURL // "unknown test") as $name |
+                "\($name): \(.failureText // "No failure detail available.")" |
+                gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A") |
+                "::error::Simulator test failed: \(.)"'
           fi
       - uses: actions/upload-artifact@v6
         if: always()
