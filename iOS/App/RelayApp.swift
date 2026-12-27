@@ -32,13 +32,19 @@ struct Home: View {
     private let accent = Color.teal
     @State private var message = ""
     @State private var files: [URL] = []
+    @State private var receivedSearch = ""
     var docs: URL { FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0] }
     func refresh() {
-        files = ((try? FileManager.default.contentsOfDirectory(at:docs,includingPropertiesForKeys:[.creationDateKey],options:.skipsHiddenFiles)) ?? [])
-            .sorted { a,b in
-                ((try? a.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast) >
-                ((try? b.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast)
-            }
+        let entries = (try? FileManager.default.contentsOfDirectory(at: docs,
+            includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles)) ?? []
+        files = entries.map { file in
+            (file: file, created: (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast)
+        }.sorted { $0.created > $1.created }.map { $0.file }
+    }
+
+    static func matchingReceivedFiles(_ files: [URL], query: String) -> [URL] {
+        let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? files : files.filter { $0.lastPathComponent.localizedStandardContains(name) }
     }
     func run(cancellable: Bool = true, _ action: @escaping () async throws -> String) {
         guard !busy else { return }
@@ -189,29 +195,21 @@ struct Home: View {
                     .disabled(busy)
                 }
                 Section("Received") {
-                    if files.isEmpty {
+                    if files.isEmpty && receivedSearch.isEmpty {
                         Label("Your received files will appear here.", systemImage: "tray")
                             .foregroundStyle(.secondary)
-                    }
-                    ForEach(files, id: \.self) { file in
-                        Button {
-                            if let link = ReceivedWebLink(file: file) { receivedLink = link }
-                            else { preview = file }
-                        } label: {
-                            Label(file.lastPathComponent, systemImage: "doc")
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
+                    } else {
+                        receivedSearchRow
+                        let matches = Self.matchingReceivedFiles(files, query: receivedSearch)
+                        if matches.isEmpty {
+                            Text("No received files match your search.")
+                                .foregroundStyle(.secondary)
                         }
-                        .contextMenu {
-                            ShareLink(item: file)
-                            if file.pathExtension.lowercased() == "txt" {
-                                Button("Preview file", systemImage: "doc.text.magnifyingglass") { preview = file }
-                                Button("Copy text", systemImage: "doc.on.doc") { copyText(file) }
-                            }
-                        }
+                        ForEach(matches, id: \.self) { file in receivedFileRow(file) }
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(Peer.localOnly ? "Relay · Local" : "Relay")
             .tint(accent)
             .toolbar {
@@ -257,6 +255,45 @@ struct Home: View {
                 case .files: FilePicker(finish: sendFiles)
                 case .photos: MediaPicker(finish: sendMedia)
                 }
+            }
+        }
+    }
+
+    private var receivedSearchRow: some View {
+        HStack {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Search filenames", text: $receivedSearch)
+                .accessibilityLabel("Search received files")
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !receivedSearch.isEmpty {
+                Button { receivedSearch = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Clear filename search")
+            }
+        }
+    }
+
+    private func receivedFileRow(_ file: URL) -> some View {
+        Button {
+            if let link = ReceivedWebLink(file: file) { receivedLink = link }
+            else { preview = file }
+        } label: {
+            Label(file.lastPathComponent, systemImage: "doc")
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+        }
+        .contextMenu {
+            ShareLink(item: file)
+            if file.pathExtension.lowercased() == "txt" {
+                Button("Preview file", systemImage: "doc.text.magnifyingglass") { preview = file }
+                Button("Copy text", systemImage: "doc.on.doc") { copyText(file) }
             }
         }
     }

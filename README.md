@@ -26,6 +26,8 @@ The iOS 17+ client requires an iPhone with A12 or newer for QR scanning. GitHub 
 4. In Photos, Safari or Files, share an item to Relay. Keep the Share Sheet open until delivery finishes. Received files appear under Downloads/Relay on Windows.
 5. For text and links, share them as text files and use Copy latest received text on Windows. In the other direction, use Send clipboard text on Windows. Touch and hold the received file on iPhone for **Copy text** or **Preview file**. If a text file contains a single web address, tap its row to check the destination and choose **Open link**. Neither device monitors the clipboard.
 
+Use **Search filenames** under **Received** to find a file by any part of its name.
+
 ### LiveContainer testing
 
 Download the Relay-LiveContainer artifact from Build iPhone packages. Extract it in Files and import the IPA into LiveContainer. The title reads “Relay · Local”. This variant uses a separate identity, keeps pairing data in its own Application Support directory and omits the inbound Share Sheet extension. Enable Local Network for LiveContainer. Use Send files to import a temporary copy or Send photos or videos to select media directly. Leave enough free space for copies of the selected files. If Open stalls in LiveContainer, long-press Relay in the guest list, open Settings and enable Fix File Picker if available. Tap a received file to export it. LiveContainer and SideStore use separate pairings and queues. Give each a distinct label under Paired iPhones before sending.

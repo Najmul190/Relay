@@ -11,6 +11,7 @@ final class RelayUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["Pair with your PC"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Your received files will appear here."].exists)
+        XCTAssertFalse(app.textFields["Search received files"].exists)
         XCTAssertFalse(app.buttons["Connection settings"].exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Relay pairing screen"
