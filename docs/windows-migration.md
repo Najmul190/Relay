@@ -74,7 +74,7 @@ Relay profile and inbox in place throughout.
    the ZIP during the update, stages a complete copy and retains the previous
    program in a sibling directory ending in `.previous`. Later updates keep
    older backups as `.backup-*`. A signed installation requires a replacement
-   signed by the same certificate.
+   with valid timestamped signatures on both Relay binaries from the same certificate. See the [signing guide](windows-signing.md) for maintainer instructions.
 
 4. Start Relay from the same executable path and test both transfer directions.
    Keeping the path lets the existing startup commands and firewall rule

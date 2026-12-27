@@ -2,7 +2,7 @@
 
 ## Hosted checks
 
-- Run **Build and test Windows**. Verify the transfer self-test, transfer-window smoke test, in-place update and rollback checks, and 32 MiB benchmark. Compare private memory and idle CPU on equivalent hardware and builds.
+- Run **Build and test Windows**. Verify the transfer self-test, transfer-window smoke test, packaging and signing preflight, in-place update and rollback checks, and 32 MiB benchmark. Compare private memory and idle CPU on equivalent hardware and builds.
 - Run **Build iPhone packages** with simulator tests enabled. Verify the first-run screen and download both the LiveContainer and SideStore artifacts from that run.
 - Use matching artifacts from the same candidate commit for physical testing.
 
@@ -22,4 +22,4 @@
 
 ## Remaining product work
 
-- Authenticode-signed Windows distribution.
+- Sign an approved Windows candidate with the maintainer’s authorized certificate, then verify it on an independent Windows machine using the [signing guide](windows-signing.md).

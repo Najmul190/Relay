@@ -78,6 +78,14 @@ function Assert-RelayPublisher([string] $Installed, [string] $Replacement) {
     if ($candidate.Status -notin @('Valid', 'NotSigned')) {
         throw "The replacement executable's signature is $($candidate.Status)."
     }
+    if ($candidate.Status -eq 'Valid') {
+        $library = Get-AuthenticodeSignature -LiteralPath (Join-Path $Replacement Relay.dll)
+        if ($library.Status -ne 'Valid' -or
+            $library.SignerCertificate.Thumbprint -ne $candidate.SignerCertificate.Thumbprint -or
+            $null -eq $library.TimeStamperCertificate -or $null -eq $candidate.TimeStamperCertificate) {
+            throw 'A signed replacement requires Relay.exe and Relay.dll to have valid timestamped signatures from the same certificate.'
+        }
+    }
     if ($current.Status -eq 'NotSigned') { return }
     if ($current.Status -ne 'Valid' -or
         $candidate.Status -ne 'Valid' -or
