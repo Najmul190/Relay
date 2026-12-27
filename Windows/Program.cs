@@ -209,6 +209,7 @@ static class Program
 
         var wpfApp = new WpfApp { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
         RelayWindow? window = null;
+        GlobalHotkeyManager? hotkeyManager = null;
 
         void Quit()
         {
@@ -224,10 +225,13 @@ static class Program
         {
             wpfApp.Dispatcher.BeginInvoke(() =>
             {
-                window ??= new RelayWindow(hub, settings, receiverController, Quit);
+                window ??= new RelayWindow(hub, settings, receiverController, hotkeyManager!, Quit);
                 window.ShowAndFocus();
             });
         }
+
+        hotkeyManager = new GlobalHotkeyManager(OpenWindow);
+        hotkeyManager.Apply(settings);
 
         using var tray = new NotifyIcon
         {
@@ -312,6 +316,8 @@ static class Program
             catch (Exception ex) { StudioDialog.Info("Relay", ex.Message); }
         };
 
+        var openItem = new ToolStripMenuItem("Open Relay", null, (_, _) => OpenWindow());
+
         menu.Opening += (_, _) =>
         {
             var count = hub.ListDevices().Length;
@@ -323,9 +329,12 @@ static class Program
                         ? $"iPhone paired · {hub.Pending()} pending"
                         : $"{count} devices paired · {hub.Pending()} pending";
             pauseItem.Text = receiverController.IsRunning ? "Pause receiver" : "Resume receiver";
+            openItem.Text = settings.GlobalHotkeyEnabled && hotkeyManager.IsRegistered
+                ? $"Open Relay ({GlobalHotkeyManager.Format(settings.GlobalHotkeyModifiers, settings.GlobalHotkeyVirtualKey)})"
+                : "Open Relay";
         };
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Open Relay", null, (_, _) => OpenWindow());
+        menu.Items.Add(openItem);
         menu.Items.Add("Open received files", null, (_, _) => Process.Start(new ProcessStartInfo(hub.Inbox) { UseShellExecute = true }));
         menu.Items.Add("Send files…", null, async (_, _) =>
         {
@@ -441,6 +450,7 @@ static class Program
         }
 
         wpfApp.Run();
+        hotkeyManager.Dispose();
         stopCts.Cancel();
         tray.Visible = false;
     }

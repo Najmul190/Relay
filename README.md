@@ -31,6 +31,7 @@ Files from iPhone land in `Downloads\Relay` (customizable in Settings). On iPhon
 
 | Shortcut | Action |
 | --- | --- |
+| `Win+Shift+O` *(rebindable)* | Open / focus Relay from anywhere in Windows |
 | `Ctrl+V` / `Ctrl+Shift+V` | Send copied files, screenshots, or text from clipboard |
 | `Ctrl+N` | Focus the quick note / link composer |
 | `Ctrl+Enter` | Send the quick note |

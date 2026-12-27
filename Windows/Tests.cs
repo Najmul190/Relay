@@ -43,6 +43,8 @@ static class Tests
         Check(RelayHelpers.ExtractSingleHttpUrl("https://example.com/path") == "https://example.com/path", "valid https url");
         Check(RelayHelpers.ExtractSingleHttpUrl("javascript:alert(1)") == null, "reject javascript url");
         Check(RelayHelpers.ExtractSingleHttpUrl("hello world") == null, "reject non-url");
+        Check(GlobalHotkeyManager.Format(GlobalHotkeyManager.DefaultModifiers, GlobalHotkeyManager.DefaultVirtualKey) == "Win + Shift + O", "default hotkey format");
+        Check(GlobalHotkeyManager.Format(GlobalHotkeyManager.ModControl | GlobalHotkeyManager.ModAlt, 0x52) == "Ctrl + Alt + R", "custom hotkey format");
     }
 
     public static async Task Run()

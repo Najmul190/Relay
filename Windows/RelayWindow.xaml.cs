@@ -38,10 +38,12 @@ public partial class RelayWindow : Window
     readonly Hub hub;
     readonly AppSettings settings;
     readonly ReceiverController receiverController;
+    readonly GlobalHotkeyManager hotkeyManager;
     readonly Action quitApp;
     readonly DispatcherTimer qrTimer;
     readonly DispatcherTimer inboxDebounceTimer;
     readonly DispatcherTimer transferClearTimer;
+    readonly DispatcherTimer dragLeaveTimer;
     readonly Dictionary<string, BitmapSource?> thumbnailCache = new(StringComparer.OrdinalIgnoreCase);
 
     FileSystemWatcher? inboxWatcher;
@@ -54,13 +56,17 @@ public partial class RelayWindow : Window
     bool allowClose;
     bool busy;
     bool firewallCheckInFlight;
+    bool recordingHotkey;
+    bool recordingIncludeWin;
+    bool dropOverlayVisible;
     string? primaryIp;
 
-    internal RelayWindow(Hub hub, AppSettings settings, ReceiverController receiverController, Action quitApp)
+    internal RelayWindow(Hub hub, AppSettings settings, ReceiverController receiverController, GlobalHotkeyManager hotkeyManager, Action quitApp)
     {
         this.hub = hub;
         this.settings = settings;
         this.receiverController = receiverController;
+        this.hotkeyManager = hotkeyManager;
         this.quitApp = quitApp;
         InitializeComponent();
 
@@ -93,6 +99,13 @@ public partial class RelayWindow : Window
         {
             transferClearTimer.Stop();
             if (!busy) TransferStrip.Visibility = Visibility.Collapsed;
+        };
+
+        dragLeaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+        dragLeaveTimer.Tick += (_, _) =>
+        {
+            dragLeaveTimer.Stop();
+            HideDropOverlay();
         };
 
         ResetInboxWatcher();
@@ -146,7 +159,10 @@ public partial class RelayWindow : Window
         RefreshAll();
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Topmost = true;
+        Topmost = false;
         Activate();
+        Focus();
     }
 
     public void PrepareForShutdown()
@@ -156,6 +172,7 @@ public partial class RelayWindow : Window
         qrTimer.Stop();
         inboxDebounceTimer.Stop();
         transferClearTimer.Stop();
+        dragLeaveTimer.Stop();
         inboxWatcher?.Dispose();
     }
 
@@ -163,14 +180,28 @@ public partial class RelayWindow : Window
     {
         if (allowClose) return;
         e.Cancel = true;
+        CancelHotkeyRecording();
+        HideDropOverlay();
         qrTimer.Stop();
         addingDevice = false;
         hub.Cancel();
         Hide();
     }
 
+    void Window_Deactivated(object? sender, EventArgs e)
+    {
+        HideDropOverlay();
+        if (recordingHotkey) CancelHotkeyRecording();
+    }
+
     async void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        if (recordingHotkey)
+        {
+            HandleHotkeyCaptureKeyDown(e);
+            return;
+        }
+
         if (e.Key == Key.Escape)
         {
             if (addingDevice)
@@ -266,6 +297,7 @@ public partial class RelayWindow : Window
         UpdateLocalIpSummary();
         UpdateReceiverStatus();
         UpdatePreferenceLabels();
+        UpdateHotkeyStatus();
         UpdateIntegrationStatus();
         UpdateStorageStats();
         RefreshQueue();
@@ -329,6 +361,7 @@ public partial class RelayWindow : Window
 
     void TransferTab_Click(object sender, RoutedEventArgs e)
     {
+        CancelHotkeyRecording();
         showingSettings = false;
         RefreshAll();
     }
@@ -1268,36 +1301,221 @@ public partial class RelayWindow : Window
         }
     }
 
+    void UpdateHotkeyStatus()
+    {
+        var shortcut = GlobalHotkeyManager.Format(settings.GlobalHotkeyModifiers, settings.GlobalHotkeyVirtualKey);
+        if (recordingHotkey)
+        {
+            HotkeyValueText.Text = recordingIncludeWin ? "Win + …" : "Press keys…";
+            HotkeyStatusText.Text = recordingIncludeWin
+                ? "Listening with Win modifier enabled — press any key (or Shift/Ctrl/Alt + key). Press Esc to cancel."
+                : "Press a shortcut using Ctrl, Alt, or Win + a key (or click + Win if Windows blocks it). Press Esc to cancel.";
+            RecordHotkeyButton.Content = "Cancel";
+            ToggleWinModifierButton.Visibility = Visibility.Visible;
+            ToggleWinModifierButton.Style = (Style)FindResource(recordingIncludeWin ? "AccentRowButton" : "QuietRowButton");
+            ToggleWinModifierButton.Content = recordingIncludeWin ? "Win: On" : "+ Win";
+            ToggleHotkeyButton.IsEnabled = false;
+            ResetHotkeyButton.IsEnabled = false;
+            return;
+        }
+
+        HotkeyValueText.Text = settings.GlobalHotkeyEnabled ? shortcut : "Disabled";
+        if (!settings.GlobalHotkeyEnabled)
+        {
+            HotkeyStatusText.Text = "Off. Enable to open Relay from anywhere in Windows with a keyboard shortcut.";
+        }
+        else if (hotkeyManager.IsRegistered)
+        {
+            HotkeyStatusText.Text = $"Active globally. Press {shortcut} anywhere in Windows to open Relay.";
+        }
+        else
+        {
+            HotkeyStatusText.Text = hotkeyManager.LastError
+                ?? $"{shortcut} could not be registered. Rebind it to another shortcut.";
+        }
+
+        RecordHotkeyButton.Content = "Change shortcut";
+        ToggleWinModifierButton.Visibility = Visibility.Collapsed;
+        ToggleHotkeyButton.IsEnabled = true;
+        ToggleHotkeyButton.Content = settings.GlobalHotkeyEnabled ? "Turn off" : "Turn on";
+        ResetHotkeyButton.IsEnabled = !settings.GlobalHotkeyEnabled
+            || settings.GlobalHotkeyModifiers != GlobalHotkeyManager.DefaultModifiers
+            || settings.GlobalHotkeyVirtualKey != GlobalHotkeyManager.DefaultVirtualKey;
+    }
+
+    void RecordHotkey_Click(object sender, RoutedEventArgs e)
+    {
+        if (recordingHotkey)
+        {
+            CancelHotkeyRecording();
+            return;
+        }
+        recordingHotkey = true;
+        recordingIncludeWin = false;
+        hotkeyManager.Unregister();
+        UpdateHotkeyStatus();
+    }
+
+    void ToggleWinModifier_Click(object sender, RoutedEventArgs e)
+    {
+        if (!recordingHotkey) return;
+        recordingIncludeWin = !recordingIncludeWin;
+        UpdateHotkeyStatus();
+    }
+
+    void CancelHotkeyRecording()
+    {
+        if (!recordingHotkey) return;
+        recordingHotkey = false;
+        recordingIncludeWin = false;
+        hotkeyManager.Apply(settings);
+        UpdateHotkeyStatus();
+    }
+
+    void HandleHotkeyCaptureKeyDown(System.Windows.Input.KeyEventArgs e)
+    {
+        e.Handled = true;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key == Key.Escape)
+        {
+            CancelHotkeyRecording();
+            return;
+        }
+        if (GlobalHotkeyManager.IsModifierKey(key))
+            return;
+
+        uint mods = 0;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) mods |= GlobalHotkeyManager.ModControl;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) mods |= GlobalHotkeyManager.ModAlt;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) mods |= GlobalHotkeyManager.ModShift;
+        if (recordingIncludeWin || GlobalHotkeyManager.IsWinKeyDown()) mods |= GlobalHotkeyManager.ModWin;
+
+        var isFunctionKey = key is >= Key.F1 and <= Key.F24;
+        if (mods == 0 && !isFunctionKey)
+        {
+            ShowBanner("Include at least one modifier (Win, Ctrl, or Alt) or use a function key (F1–F24).", isError: true);
+            return;
+        }
+        if (mods == GlobalHotkeyManager.ModShift && !isFunctionKey)
+        {
+            ShowBanner("Shift alone cannot be a global shortcut. Add Win, Ctrl, or Alt.", isError: true);
+            return;
+        }
+
+        var vk = KeyInterop.VirtualKeyFromKey(key);
+        if (vk == 0)
+        {
+            ShowBanner("Unsupported key for a global shortcut.", isError: true);
+            return;
+        }
+
+        var prevEnabled = settings.GlobalHotkeyEnabled;
+        var prevMods = settings.GlobalHotkeyModifiers;
+        var prevVk = settings.GlobalHotkeyVirtualKey;
+
+        settings.GlobalHotkeyEnabled = true;
+        settings.GlobalHotkeyModifiers = mods;
+        settings.GlobalHotkeyVirtualKey = vk;
+
+        recordingHotkey = false;
+        recordingIncludeWin = false;
+
+        if (hotkeyManager.Apply(settings))
+        {
+            settings.Save(hub.Root);
+            ShowBanner($"Global shortcut set to {GlobalHotkeyManager.Format(mods, vk)}.", isError: false);
+        }
+        else
+        {
+            var conflictMsg = hotkeyManager.LastError ?? "Could not register that shortcut.";
+            settings.GlobalHotkeyEnabled = prevEnabled;
+            settings.GlobalHotkeyModifiers = prevMods;
+            settings.GlobalHotkeyVirtualKey = prevVk;
+            hotkeyManager.Apply(settings);
+            ShowBanner(conflictMsg + " Previous shortcut kept.", isError: true);
+        }
+        UpdateHotkeyStatus();
+    }
+
+    void ToggleHotkey_Click(object sender, RoutedEventArgs e)
+    {
+        settings.GlobalHotkeyEnabled = !settings.GlobalHotkeyEnabled;
+        var ok = hotkeyManager.Apply(settings);
+        settings.Save(hub.Root);
+        UpdateHotkeyStatus();
+        if (!ok && settings.GlobalHotkeyEnabled)
+            ShowBanner(hotkeyManager.LastError ?? "Could not register shortcut.", isError: true);
+    }
+
+    void ResetHotkey_Click(object sender, RoutedEventArgs e)
+    {
+        settings.GlobalHotkeyEnabled = true;
+        settings.GlobalHotkeyModifiers = GlobalHotkeyManager.DefaultModifiers;
+        settings.GlobalHotkeyVirtualKey = GlobalHotkeyManager.DefaultVirtualKey;
+        var ok = hotkeyManager.Apply(settings);
+        settings.Save(hub.Root);
+        UpdateHotkeyStatus();
+        if (ok)
+            ShowBanner($"Global shortcut reset to {GlobalHotkeyManager.Format(settings.GlobalHotkeyModifiers, settings.GlobalHotkeyVirtualKey)}.", isError: false);
+        else
+            ShowBanner(hotkeyManager.LastError ?? "Default shortcut is reserved by another app. Choose another shortcut.", isError: true);
+    }
+
     void QuitRelay_Click(object sender, RoutedEventArgs e) => quitApp();
 
-    void Window_DragOver(object sender, System.Windows.DragEventArgs e)
+    void ShowDropOverlay()
     {
-        if (hub.Paired && !showingSettings && !addingDevice && e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
+        dragLeaveTimer.Stop();
+        if (dropOverlayVisible) return;
+        dropOverlayVisible = true;
+        DropOverlay.Visibility = Visibility.Visible;
+    }
+
+    void HideDropOverlay()
+    {
+        dragLeaveTimer.Stop();
+        if (!dropOverlayVisible) return;
+        dropOverlayVisible = false;
+        DropOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    void Window_PreviewDragOver(object sender, System.Windows.DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
+            return;
+
+        if (hub.Paired && !showingSettings && !addingDevice)
         {
             e.Effects = System.Windows.DragDropEffects.Copy;
-            DropZoneBorder.BorderBrush = (SolidColorBrush)FindResource("AccentSignalBrush");
-            DropHintText.Text = "Release to queue for your iPhone.";
+            ShowDropOverlay();
         }
         else
         {
             e.Effects = System.Windows.DragDropEffects.None;
+            HideDropOverlay();
         }
         e.Handled = true;
     }
 
-    void Window_DragLeave(object sender, System.Windows.DragEventArgs e) => ResetDropZoneStyle();
-
-    async void Window_Drop(object sender, System.Windows.DragEventArgs e)
+    void Window_PreviewDragLeave(object sender, System.Windows.DragEventArgs e)
     {
-        ResetDropZoneStyle();
-        if (hub.Paired && !showingSettings && !addingDevice && e.Data.GetData(System.Windows.DataFormats.FileDrop) is string[] paths)
-            await EnqueuePathsAsync(paths);
+        if (!dropOverlayVisible) return;
+        dragLeaveTimer.Stop();
+        dragLeaveTimer.Start();
     }
 
-    void ResetDropZoneStyle()
+    async void Window_PreviewDrop(object sender, System.Windows.DragEventArgs e)
     {
-        DropZoneBorder.BorderBrush = (SolidColorBrush)FindResource("HairlineBrush");
-        DropHintText.Text = "Drop files or folders anywhere here, or press Ctrl+V to send copied files, screenshots, or text.";
+        if (!e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
+            return;
+
+        HideDropOverlay();
+        e.Handled = true;
+        if (hub.Paired && !showingSettings && !addingDevice &&
+            e.Data.GetData(System.Windows.DataFormats.FileDrop) is string[] paths)
+        {
+            await EnqueuePathsAsync(paths);
+        }
     }
 
     static string FormatKind(string kind, string name)

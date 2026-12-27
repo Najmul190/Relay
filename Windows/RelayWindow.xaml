@@ -14,9 +14,11 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         AllowDrop="True"
-        DragOver="Window_DragOver"
-        DragLeave="Window_DragLeave"
-        Drop="Window_Drop"
+        PreviewDragEnter="Window_PreviewDragOver"
+        PreviewDragOver="Window_PreviewDragOver"
+        PreviewDragLeave="Window_PreviewDragLeave"
+        PreviewDrop="Window_PreviewDrop"
+        Deactivated="Window_Deactivated"
         PreviewKeyDown="Window_PreviewKeyDown"
         Closing="Window_Closing">
     <Window.Resources>
@@ -861,6 +863,69 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Global shortcut -->
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="16"
+                            Margin="0,0,0,14">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Global shortcut to open Relay"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource PrimaryTextBrush}"
+                                           VerticalAlignment="Center" />
+                                <Border Grid.Column="1"
+                                        Background="{StaticResource CanvasBg}"
+                                        BorderBrush="{StaticResource HairlineBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="10,4">
+                                    <TextBlock x:Name="HotkeyValueText"
+                                               Text="Win + Shift + O"
+                                               FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                               FontSize="12"
+                                               Foreground="{StaticResource AccentSignalBrush}" />
+                                </Border>
+                            </Grid>
+                            <TextBlock x:Name="HotkeyStatusText"
+                                       Text="Active globally. Press anywhere in Windows to bring Relay to the front."
+                                       Margin="0,6,0,12"
+                                       TextWrapping="Wrap"
+                                       FontSize="12"
+                                       Foreground="{StaticResource SecondaryTextBrush}" />
+                            <WrapPanel>
+                                <Button x:Name="RecordHotkeyButton"
+                                        Content="Change shortcut"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Margin="0,0,8,4"
+                                        Click="RecordHotkey_Click" />
+                                <Button x:Name="ToggleWinModifierButton"
+                                        Content="+ Win"
+                                        Visibility="Collapsed"
+                                        ToolTip="Include the Windows key in the shortcut you are recording"
+                                        Style="{StaticResource QuietRowButton}"
+                                        Margin="0,0,8,4"
+                                        Click="ToggleWinModifier_Click" />
+                                <Button x:Name="ToggleHotkeyButton"
+                                        Content="Turn off"
+                                        Style="{StaticResource QuietRowButton}"
+                                        Margin="0,0,8,4"
+                                        Click="ToggleHotkey_Click" />
+                                <Button x:Name="ResetHotkeyButton"
+                                        Content="Reset default"
+                                        Style="{StaticResource QuietRowButton}"
+                                        Margin="0,0,0,4"
+                                        Click="ResetHotkey_Click" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Windows integration -->
                     <Border Background="{StaticResource SurfaceBg}"
                             BorderBrush="{StaticResource HairlineBrush}"
@@ -1020,5 +1085,38 @@
                 </StackPanel>
             </Grid>
         </ScrollViewer>
+
+        <!-- Non-layout-shifting full-window drop overlay (IsHitTestVisible=False prevents drag flicker) -->
+        <Border x:Name="DropOverlay"
+                Grid.Row="0"
+                Grid.RowSpan="3"
+                Panel.ZIndex="100"
+                Visibility="Collapsed"
+                IsHitTestVisible="False"
+                Background="#DD0E0F10"
+                Padding="28">
+            <Border Background="#F2161819"
+                    BorderBrush="{StaticResource AccentSignalBrush}"
+                    BorderThickness="2"
+                    CornerRadius="16"
+                    Padding="28"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    MaxWidth="380">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="Drop to send to iPhone"
+                               FontSize="19"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Center"
+                               Foreground="{StaticResource PrimaryTextBrush}" />
+                    <TextBlock Text="Release files or folders anywhere in this window to queue them."
+                               Margin="0,8,0,0"
+                               FontSize="13"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource SecondaryTextBrush}" />
+                </StackPanel>
+            </Border>
+        </Border>
     </Grid>
 </Window>

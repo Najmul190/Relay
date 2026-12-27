@@ -7,6 +7,9 @@ sealed class AppSettings
     public bool NotificationsEnabled { get; set; } = true;
     public bool AutoCopyReceivedText { get; set; } = false;
     public bool ShowReceivedImmediately { get; set; } = false;
+    public bool GlobalHotkeyEnabled { get; set; } = true;
+    public uint GlobalHotkeyModifiers { get; set; } = GlobalHotkeyManager.DefaultModifiers;
+    public int GlobalHotkeyVirtualKey { get; set; } = GlobalHotkeyManager.DefaultVirtualKey;
 
     public static string DefaultInbox =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Relay");
