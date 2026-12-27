@@ -457,6 +457,12 @@ struct Home: View {
                     } message: {
                         Text("Your received files stay on this phone. Remove this iPhone under Paired iPhones on Windows to revoke its access.")
                     }
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                   let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                    Section {
+                        LabeledContent("Relay version", value: "\(version) (\(build))")
+                    }
+                }
             }
             .navigationTitle("Connection")
             .navigationBarTitleDisplayMode(.inline)

@@ -20,7 +20,10 @@ jobs:
         run: |
           set -euo pipefail
           xcodegen generate
-          xcodebuild -project Relay.xcodeproj -scheme Relay -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          base="$(awk -F'"' '/CURRENT_PROJECT_VERSION:/{print $2; exit}' project.yml)"
+          [[ "$base" =~ ^[0-9]+$ && "$GITHUB_RUN_NUMBER" =~ ^[0-9]+$ ]]
+          preview_build="$((base + GITHUB_RUN_NUMBER))"
+          xcodebuild -project Relay.xcodeproj -scheme Relay -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$preview_build" build
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Relay.app Payload/
           test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw Payload/Relay.app/Info.plist)" = AppIcon
@@ -29,9 +32,10 @@ jobs:
           codesign --force --sign - --entitlements Shared/Relay.entitlements Payload/Relay.app
           codesign --verify --deep Payload/Relay.app
           for plist in Payload/Relay.app/Info.plist Payload/Relay.app/PlugIns/Send.appex/Info.plist; do
-            test "$(plutil -extract CFBundleVersion raw "$plist")" = "$(awk -F'"' '/CURRENT_PROJECT_VERSION:/{print $2; exit}' project.yml)"
+            test "$(plutil -extract CFBundleVersion raw "$plist")" = "$preview_build"
           done
           ditto -c -k --keepParent Payload Relay.ipa
+          echo "RELAY_PREVIEW_BUILD=$preview_build" >> "$GITHUB_ENV"
       - name: Package standalone LiveContainer guest
         working-directory: iOS
         run: |
@@ -45,6 +49,7 @@ jobs:
           codesign --force --sign - Payload/Relay.app
           codesign --verify --deep --strict Payload/Relay.app
           test ! -d Payload/Relay.app/PlugIns
+          test "$(plutil -extract CFBundleVersion raw Payload/Relay.app/Info.plist)" = "$RELAY_PREVIEW_BUILD"
           ditto -c -k --keepParent Payload Relay-LiveContainer.ipa
       - name: Verify IPA checksums and record the build commit
         working-directory: iOS
@@ -52,10 +57,13 @@ jobs:
           set -euo pipefail
           commit="$(git rev-parse HEAD)"
           test "$commit" = "$GITHUB_SHA"
+          version="$(plutil -extract CFBundleShortVersionString raw Payload/Relay.app/Info.plist)"
           {
+            printf 'Relay %s (build %s)\n\n' "$version" "$RELAY_PREVIEW_BUILD"
             printf 'Build commit `%s`\n\n' "$commit"
             printf '| Package | SHA-256 |\n| --- | --- |\n'
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Relay $version (build $RELAY_PREVIEW_BUILD)"
           for package in Relay.ipa Guest/Relay-LiveContainer.ipa; do
             (
               cd "$(dirname "$package")"
