@@ -106,22 +106,42 @@ jobs:
           work="$(mktemp -d "$RUNNER_TEMP/relay-interop.XXXXXX")"
           derived="$work/xcode"
           fixture="$work/RelayInteropFixture.json"
+          fixture_resource="$PWD/Tests/RelayInteropFixture.json"
+          test ! -e "$fixture_resource"
           server_pid=
           cleanup() {
             if [[ -n "$server_pid" ]]; then
               kill "$server_pid" 2>/dev/null || true
               wait "$server_pid" 2>/dev/null || true
             fi
+            rm -f -- "$fixture_resource"
           }
           trap cleanup EXIT
+          run_xcodebuild() {
+            local status=0 highlights line
+            xcodebuild "$@" 2>&1 | tee "$work/xcodebuild.log" || status=$?
+            if (( status != 0 )); then
+              highlights="$(grep -Ei 'error:|failed to|timed out|encountered an error' "$work/xcodebuild.log" | tail -n 10 || true)"
+              if [[ -z "$highlights" ]]; then
+                highlights="$(tail -n 10 "$work/xcodebuild.log")"
+              fi
+              while IFS= read -r line; do
+                printf '::error::%s\n' "${line//%/%25}"
+              done <<< "$highlights"
+            fi
+            return "$status"
+          }
           dotnet build ../Tests/Interop/RelayInterop.csproj -c Release -o "$work/bin"
-          test ! -e "$PWD/Tests/RelayInteropFixture.json"
+          printf '{}\n' > "$fixture_resource"
           xcodegen generate
           device="$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | .value[] | select(.name | startswith("iPhone"))][0].udid // empty')"
           test -n "$device"
-          xcodebuild -project Relay.xcodeproj -scheme Relay -destination "id=$device" -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build-for-testing
+          run_xcodebuild -project Relay.xcodeproj -scheme Relay -destination "id=$device" -derivedDataPath "$derived" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO build-for-testing
           test_bundle="$(find "$derived/Build/Products" -type d -name RelayTests.xctest -print)"
-          test -d "$test_bundle"
+          if [[ ! -d "$test_bundle" ]]; then
+            echo "::error::Expected one built RelayTests.xctest bundle."
+            exit 1
+          fi
           xcrun simctl bootstatus "$device" -b
 
           # The normal pairing ticket expires in three minutes. Start the
@@ -144,16 +164,8 @@ jobs:
           fi
           cp -- "$fixture" "$test_bundle/RelayInteropFixture.json"
           test_status=0
-          xcodebuild -project Relay.xcodeproj -scheme Relay -destination "id=$device" -derivedDataPath "$derived" -parallel-testing-enabled NO -resultBundlePath RelayUI.xcresult CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 |
-            tee "$work/xcodebuild.log" || test_status=$?
+          run_xcodebuild -project Relay.xcodeproj -scheme Relay -destination "id=$device" -derivedDataPath "$derived" -parallel-testing-enabled NO -resultBundlePath RelayUI.xcresult CODE_SIGNING_ALLOWED=NO test-without-building || test_status=$?
           if (( test_status != 0 )); then
-            highlights="$(grep -Ei 'error:|failed to|timed out|encountered an error' "$work/xcodebuild.log" | tail -n 10 || true)"
-            if [[ -z "$highlights" ]]; then
-              highlights="$(tail -n 10 "$work/xcodebuild.log")"
-            fi
-            while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
-            done <<< "$highlights"
             if nc -z -G 3 127.0.0.1 48731; then
               echo "::notice::The Mac runner can still reach the fixture's TCP listener."
             else
