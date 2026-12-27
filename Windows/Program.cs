@@ -45,9 +45,15 @@ static class Program
         var menu=tray.ContextMenuStrip=new ContextMenuStrip();
         var ui=SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         TransferWindow? transfers = null;
+        using var advertisement = measure ? null : new LocalAdvertisement(ui);
         if (!measure)
         {
-            hub.QueueChanged += () => ui.Post(_ => transfers?.RefreshTransfers(), null);
+            advertisement!.SetEnabled(hub.HasPairedPhones());
+            hub.QueueChanged += () => ui.Post(_ =>
+            {
+                advertisement.SetEnabled(hub.HasPairedPhones());
+                transfers?.RefreshTransfers();
+            }, null);
             hub.Received += name => ui.Post(_ =>
             {
                 tray.ShowBalloonTip(2500, "Saved to Downloads · Relay", name, ToolTipIcon.Info);

@@ -6,7 +6,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "4"
+    CURRENT_PROJECT_VERSION: "5"
     TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGN_ENTITLEMENTS: Shared/Relay.entitlements
 schemes:
@@ -22,7 +22,7 @@ targets:
   Relay:
     type: application
     platform: iOS
-    sources: [App, Shared/Transfer.swift]
+    sources: [App, Shared/Transfer.swift, Shared/LocalDiscovery.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile
@@ -32,6 +32,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         NSCameraUsageDescription: Scan the pairing code on your PC.
+        NSBonjourServices: ["_relaydrop._tcp"]
         NSLocalNetworkUsageDescription: Send and receive files directly with your paired PC.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -45,7 +46,7 @@ targets:
   Send:
     type: app-extension
     platform: iOS
-    sources: [Share, Shared/Transfer.swift]
+    sources: [Share, Shared/Transfer.swift, Shared/LocalDiscovery.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile.send
@@ -56,6 +57,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleDisplayName: Relay
+        NSBonjourServices: ["_relaydrop._tcp"]
         NSLocalNetworkUsageDescription: Send shared items to your paired PC.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

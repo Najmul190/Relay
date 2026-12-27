@@ -12,7 +12,7 @@ struct Failure: LocalizedError {
 }
 
 struct Invite: Decodable { let host, pin, ticket: String }
-struct Peer: Codable {
+struct Peer: Codable, Sendable {
     var host: String
     let pin, key: String
 
@@ -89,14 +89,17 @@ struct TransferProgress {
 
 private enum TransferResponse: LocalizedError {
     case interrupted(String)
+    case identityMismatch(String)
     case offsetChanged
     case deliveryRemoved
+    case unsupportedProbe
 
     var errorDescription: String? {
         switch self {
-        case .interrupted(let message): return message
+        case .interrupted(let message), .identityMismatch(let message): return message
         case .offsetChanged: return "The PC's resume position changed. Choose the file again to continue."
         case .deliveryRemoved: return "The PC removed this delivery."
+        case .unsupportedProbe: return "This PC uses an earlier version of Relay."
         }
     }
 }
@@ -119,6 +122,61 @@ final class Transfer {
         session = URLSession(configuration: configuration, delegate: Pin(peer.pin), delegateQueue: nil)
     }
     deinit { session.invalidateAndCancel() }
+
+    /// Reuse the saved address whenever it still reaches the paired PC.
+    /// Discovery supplies candidates only. The existing TLS pin and bearer
+    /// credential must both succeed at a new address.
+    static func connect(_ peer: Peer,
+                        discover: @MainActor () async -> [String] = { await LocalDiscovery.addressesOnNetwork() },
+                        configuration: @escaping @Sendable () -> URLSessionConfiguration = { .ephemeral }) async throws -> Transfer {
+        let direct = try Transfer(peer, configuration: configuration())
+        do {
+            try await direct.probe()
+            return direct
+        } catch let error as TransferResponse {
+            switch error {
+            case .interrupted, .identityMismatch: break
+            default: throw error
+            }
+            try Task.checkCancellation()
+            let discovered = await discover()
+            try Task.checkCancellation()
+            // De-duplicate and bound the work even if a busy LAN reports many records.
+            var seen: Set<String> = [peer.host]
+            let candidates = discovered.filter { LocalDiscovery.isLocalCandidate($0) && seen.insert($0).inserted }
+                .prefix(LocalDiscovery.maxCandidates)
+            let host = await withTaskGroup(of: String?.self) { group -> String? in
+                for host in candidates {
+                    group.addTask {
+                        var candidate = peer
+                        candidate.host = host
+                        guard let client = try? Transfer(candidate, configuration: configuration()) else { return nil }
+                        do {
+                            try await client.probe()
+                            return host
+                        } catch { return nil }
+                    }
+                }
+                for await candidate in group {
+                    if let candidate { group.cancelAll(); return candidate }
+                }
+                return nil
+            }
+            try Task.checkCancellation()
+            guard let host else { throw error }
+            var updated = peer
+            updated.host = host
+            return try Transfer(updated, configuration: configuration())
+        }
+    }
+
+    private func probe() async throws {
+        do { _ = try await call("/health", timeout: 3) }
+        catch TransferResponse.unsupportedProbe {
+            // Older Windows releases authenticate the original queue endpoint.
+            _ = try await call("/queue", timeout: 3)
+        }
+    }
 
     static func pair(_ json: String) async throws {
         let invite = try JSONDecoder().decode(Invite.self, from: Data(json.utf8))
@@ -152,7 +210,7 @@ final class Transfer {
     }
 
     func call(_ path: String, _ method: String = "GET", headers: [String:String] = [:],
-              query: [URLQueryItem] = [], body: Data? = nil, contentRange: String? = nil) async throws -> Data {
+              query: [URLQueryItem] = [], body: Data? = nil, contentRange: String? = nil, timeout: TimeInterval? = nil) async throws -> Data {
         var parts = URLComponents()
         parts.scheme = "https"; parts.host = peer.host; parts.port = 48731; parts.path = path
         if !query.isEmpty { parts.queryItems = query }
@@ -162,7 +220,8 @@ final class Transfer {
         request.httpBody = body
         if path != "/pair" { request.setValue("Bearer "+peer.key, forHTTPHeaderField:"Authorization") }
         for (k,v) in headers { request.setValue(v, forHTTPHeaderField:k) }
-        if path == "/pair" { request.timeoutInterval = 10 }
+        if let timeout { request.timeoutInterval = timeout }
+        else if path == "/pair" { request.timeoutInterval = 10 }
         let data: Data
         let response: URLResponse
         do {
@@ -174,11 +233,12 @@ final class Transfer {
             case .timedOut, .cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost:
                 throw TransferResponse.interrupted("Couldn’t reach \(peer.host):48731 (\(error.errorCode)). Check Local Network access for \(app), Wi-Fi, the PC address and Windows Firewall.")
             case .cancelled, .serverCertificateUntrusted, .secureConnectionFailed, .userCancelledAuthentication:
-                throw Failure("Couldn’t verify the PC at \(peer.host). Check its address and scan a fresh QR code.")
+                throw TransferResponse.identityMismatch("Couldn’t verify the PC at \(peer.host). Check its address and the existing pairing.")
             default: throw error
             }
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 && path == "/health" { throw TransferResponse.unsupportedProbe }
         if status == 409 && path == "/pair" {
             throw Failure("This pairing credential was already used. Open a new pairing code on the PC and try again.")
         }
@@ -236,7 +296,10 @@ final class Transfer {
                     URLQueryItem(name:"size",value:String(size)), URLQueryItem(name:"offset",value:String(position)),
                     URLQueryItem(name:"name",value:name), URLQueryItem(name:"digest",value:digest)],body:data)
             } catch let error as TransferResponse where !recovered {
-                if case .deliveryRemoved = error { throw error }
+                switch error {
+                case .interrupted, .offsetChanged: break
+                default: throw error
+                }
                 // The PC may have written some or all of the chunk before losing
                 // the response. Ask where to resume before sending anything again.
                 recovered = true

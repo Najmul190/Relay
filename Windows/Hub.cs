@@ -28,6 +28,7 @@ class Hub
     public bool InviteAccepted { get { lock (gate) return inviteAccepted; } }
     bool inviteAccepted;
     public TrustedPhone[] Phones() { lock (gate) return phones.List(); }
+    public bool HasPairedPhones() => Phones().Length != 0;
     public Hub(string root, string inbox)
     {
         Root = Directory.CreateDirectory(root).FullName;
@@ -245,6 +246,7 @@ class Hub
             QueueChanged?.Invoke();
             return Results.Ok();
         });
+        app.MapGet("/health", () => Results.NoContent());
         app.MapGet("/queue", (HttpContext c) => {
             var owner = (string)c.Items["owner"]!;
             lock (gate) return phones.Contains(owner) ? Results.Json(PendingItems(owner)) : Results.Unauthorized();

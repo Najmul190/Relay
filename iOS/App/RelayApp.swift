@@ -63,6 +63,18 @@ struct Home: View {
     }
     @MainActor func progress(_ value: TransferProgress) { latestProgress = value }
 
+    @MainActor private func connectedPC() async throws -> Transfer {
+        let saved = try Peer.load()
+        let client = try await Transfer.connect(saved)
+        if client.peer.host != saved.host,
+           let current = try? Peer.load(),
+           current.host == saved.host, current.pin == saved.pin, current.key == saved.key {
+            try client.peer.save()
+            host = client.peer.host
+        }
+        return client
+    }
+
     func sendClipboard() {
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
             message = "Copy text or a link first."
@@ -80,7 +92,8 @@ struct Home: View {
             defer { try? FileManager.default.removeItem(at: folder) }
             let file = folder.appendingPathComponent("Clipboard.txt")
             try text.write(to: file, atomically: true, encoding: .utf8)
-            try await Transfer(Peer.load()).send(file, progress: progress)
+            let client = try await connectedPC()
+            try await client.send(file, progress: progress)
             return "Clipboard text sent to PC"
         }
     }
@@ -88,7 +101,7 @@ struct Home: View {
         picker = nil
         guard !urls.isEmpty else { return }
         run {
-            let client = try Transfer(Peer.load())
+            let client = try await connectedPC()
             for (index, url) in urls.enumerated() {
                 try Task.checkCancellation()
                 latestProgress = nil
@@ -105,7 +118,7 @@ struct Home: View {
         picker = nil
         guard !providers.isEmpty else { return }
         run {
-            let client = try Transfer(Peer.load())
+            let client = try await connectedPC()
             for (index, provider) in providers.enumerated() {
                 try Task.checkCancellation()
                 latestProgress = nil
@@ -124,7 +137,8 @@ struct Home: View {
         refresh()
         guard !host.isEmpty else { return }
         run {
-            let n = try await Transfer(Peer.load()).collect(progress:progress)
+            let client = try await connectedPC()
+            let n = try await client.collect(progress:progress)
             if Peer.localOnly && n > 0 { return "Saved \(n) in Relay. Tap a received file to export it." }
             return n == 0 ? "Up to date" : "Saved \(n) to Files → On My iPhone → Relay"
         }

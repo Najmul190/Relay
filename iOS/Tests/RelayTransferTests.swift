@@ -8,6 +8,7 @@ final class RelayTransferTests: XCTestCase {
         let status: Int
         var data = Data()
         var headers: [String: String] = [:]
+        var networkError: URLError.Code?
     }
 
     private final class Stub: URLProtocol {
@@ -19,10 +20,17 @@ final class RelayTransferTests: XCTestCase {
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
-            guard let client, let url = request.url, let reply = Self.handler.withLock({ $0 })?(request),
-                  let response = HTTPURLResponse(url: url, statusCode: reply.status,
-                                                 httpVersion: "HTTP/1.1", headerFields: reply.headers) else {
+            guard let client, let url = request.url, let reply = Self.handler.withLock({ $0 })?(request) else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            if let error = reply.networkError {
+                client.urlProtocol(self, didFailWithError: URLError(error))
+                return
+            }
+            guard let response = HTTPURLResponse(url: url, statusCode: reply.status,
+                                                 httpVersion: "HTTP/1.1", headerFields: reply.headers) else {
+                client.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
                 return
             }
             client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -33,10 +41,64 @@ final class RelayTransferTests: XCTestCase {
         override func stopLoading() {}
     }
 
-    private func transfer() throws -> Transfer {
+    private static func configuration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Stub.self]
-        return try Transfer(Peer(host: "127.0.0.1", pin: "", key: "test"), configuration: config)
+        return config
+    }
+
+    private func transfer() throws -> Transfer {
+        try Transfer(Peer(host: "127.0.0.1", pin: "", key: "test"), configuration: Self.configuration())
+    }
+
+    @MainActor
+    func testRediscoveryChecksThePairedPeerAndRejectsPublicAddresses() async throws {
+        defer { Stub.respond(using: nil) }
+        let peer = Peer(host: "192.168.1.2", pin: "paired-pin", key: "paired-key")
+        Stub.respond { request in
+            XCTAssertEqual(request.url?.path, "/health")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer paired-key")
+            switch request.url?.host {
+            case "192.168.1.2": return Reply(status: 0, networkError: .cannotConnectToHost)
+            case "192.168.1.3": return Reply(status: 401)
+            case "192.168.1.4": return Reply(status: 204)
+            default: XCTFail("An out-of-scope address was contacted"); return Reply(status: 400)
+            }
+        }
+        let client = try await Transfer.connect(peer, discover: {
+            ["203.0.113.10", "192.168.1.2", "192.168.1.3", "192.168.1.4", "192.168.1.4"]
+        }, configuration: { Self.configuration() })
+        XCTAssertEqual(client.peer.host, "192.168.1.4")
+        XCTAssertEqual(client.peer.pin, peer.pin)
+        XCTAssertEqual(client.peer.key, peer.key)
+    }
+
+    @MainActor
+    func testRevokedPairingDoesNotDiscoverAnotherPC() async {
+        defer { Stub.respond(using: nil) }
+        Stub.respond { _ in Reply(status: 401) }
+        let peer = Peer(host: "192.168.1.2", pin: "paired-pin", key: "paired-key")
+        do {
+            _ = try await Transfer.connect(peer, discover: {
+                XCTFail("A revoked pairing should not start discovery")
+                return []
+            }, configuration: { Self.configuration() })
+            XCTFail("Expected revoked pairing to fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("revoked"))
+        }
+    }
+
+    @MainActor
+    func testAnOlderPairedPCStillWorksWithoutDiscovery() async throws {
+        defer { Stub.respond(using: nil) }
+        Stub.respond { request in Reply(status: request.url?.path == "/health" ? 404 : 200) }
+        let peer = Peer(host: "192.168.1.2", pin: "paired-pin", key: "paired-key")
+        let client = try await Transfer.connect(peer, discover: {
+            XCTFail("A reachable PC should keep its original address")
+            return []
+        }, configuration: { Self.configuration() })
+        XCTAssertEqual(client.peer.host, peer.host)
     }
 
     @MainActor

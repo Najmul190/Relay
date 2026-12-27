@@ -34,7 +34,7 @@ To benchmark, build Release and run `python Windows/measure.py`. This launches t
 
 ## Recovery and limitations
 
-- If the PC changes IP address, enter its new local IPv4 address under Connection on the phone. The saved certificate still has to match. Prefer a DHCP reservation. No automatic discovery yet.
+- If the PC changes IP address, Relay tries to find it over Bonjour on the same local network. The advertised address only takes effect after the saved certificate and existing pairing are verified. If the network blocks multicast DNS, enter the new IPv4 address under Connection or use a DHCP reservation.
 - If pairing was interrupted, use **Check previous pairing** on iPhone. To revoke a pairing, remove the phone under **Paired iPhones** on Windows. Removing the PC on the phone alone leaves the Windows pairing intact.
 - Retry an interrupted upload by selecting the same unchanged file with the same name from the same app or extension. Uploads hash the file first. Downloads resume on the next collection. The Share Sheet may rename or convert media, which can prevent resume. For large files use the in-app picker. ZIP iPhone folders in Files before sending. Windows folder sends reject linked items and folders containing Relay’s private data.
 - Matching current builds verify a SHA-256 checksum before saving a transfer. Earlier versions can still transfer using their original protocol.

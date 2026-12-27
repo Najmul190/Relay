@@ -41,7 +41,7 @@ final class ShareViewController: UIViewController {
                 close.setTitle("Close", for: .normal)
             }
             do {
-                let client = try Transfer(Peer.load())
+                let client = try await Transfer.connect(Peer.load())
                 let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
                 guard !providers.isEmpty else { throw Failure("Nothing to send.") }
                 for provider in providers {

@@ -86,6 +86,8 @@ static class Tests
         Check(Hub.IsLocalAddress(IPAddress.Parse("169.254.1.5")));
         Check(!Hub.IsLocalAddress(IPAddress.Parse("172.32.1.5")));
         Check(!Hub.IsLocalAddress(IPAddress.IPv6Loopback));
+        Check(LocalAdvertisement.ServiceLabel("Relay-fixture", 12, IPAddress.Parse("192.168.1.15"))
+            == "Relay-fixture-12-c0a8010f");
         async Task Pair(char ch)
         {
             var key=new string(ch,64);
@@ -99,10 +101,12 @@ static class Tests
             client.DefaultRequestHeaders.Authorization=new("Bearer",key);
         }
         Check((await client.GetAsync("/queue")).StatusCode==HttpStatusCode.Unauthorized);
+        Check((await client.GetAsync("/health")).StatusCode==HttpStatusCode.Unauthorized);
         var firstOwner = Hub.Digest(new string('a', 64));
         var originalTrust = Path.Combine(hub.Root, "phone");
         File.WriteAllText(originalTrust, firstOwner);
         client.DefaultRequestHeaders.Authorization = new("Bearer", new string('a',64));
+        Check((await client.GetAsync("/health")).StatusCode==HttpStatusCode.NoContent);
         var originalPhone = hub.Phones().Single();
         Check(originalPhone.Id == firstOwner);
         hub.Rename(originalPhone, "Personal");

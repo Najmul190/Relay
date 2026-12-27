@@ -15,12 +15,11 @@
 - On SideStore, verify the app and Share Sheet both use the same pairing. On LiveContainer, check Files with Fix File Picker enabled.
 - Test with a small file, a large video, two files with the same name and an empty file. Compare file sizes and SHA-256 checksums after transfer. Disconnect Wi-Fi midway through a large transfer in each direction and verify that selecting the same file or checking deliveries resumes it.
 - Queue a PC file while the iPhone is unavailable. Open Relay on the phone. Verify the result before checking that the Windows queue cleared.
-- Change the Windows IPv4 address. Save the new address on the iPhone and confirm that the existing pairing still works. Verify revocation using a disposable pairing after the other checks.
+- Change the Windows IPv4 address while keeping both devices on the same LAN. Check for deliveries without editing the address and verify that Relay reconnects and shows the new address. Test sending from the SideStore Share Sheet and from LiveContainer after another address change. Turn off local discovery on the network and verify that manual address entry still works. Verify revocation using a disposable pairing after the other checks.
 
 - Pair two phones and name them. Use the transfer window, the tray and Explorer to verify that a send goes only to the selected iPhone. Remove one phone and verify that the other remains paired and keeps its queue.
 
 ## Remaining product work
 
 - Persistent failed history. The Windows window currently supports retrying failed sends while it stays open.
-- Automatic rediscovery after IP changes and reconnect behavior across network transitions.
 - Signed Windows distribution and an update flow that preserves the installed path and device trust.
