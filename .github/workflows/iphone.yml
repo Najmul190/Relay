@@ -19,6 +19,9 @@ jobs:
           codesign --force --sign - --entitlements Shared/Relay.entitlements Payload/Relay.app/PlugIns/Send.appex
           codesign --force --sign - --entitlements Shared/Relay.entitlements Payload/Relay.app
           codesign --verify --deep Payload/Relay.app
+          for plist in Payload/Relay.app/Info.plist Payload/Relay.app/PlugIns/Send.appex/Info.plist; do
+            test "$(plutil -extract CFBundleVersion raw "$plist")" = "$(awk -F'"' '/CURRENT_PROJECT_VERSION:/{print $2; exit}' project.yml)"
+          done
           ditto -c -k --keepParent Payload Relay.ipa
       - name: Package standalone LiveContainer guest
         working-directory: iOS
