@@ -19,7 +19,7 @@
 
 ## Remaining product work
 
-- Failed history with actionable retry, alongside the Windows pending, received, sent and cancelled views.
+- Persistent failed history. The Windows window currently supports retrying failed sends while it stays open.
 - Automatic rediscovery after IP changes and reconnect behavior across network transitions.
 - Multiple trusted devices with separate queues and explicit destination selection.
 - Signed Windows distribution and an update flow that preserves the installed path and device trust.

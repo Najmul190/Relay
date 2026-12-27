@@ -93,7 +93,11 @@ private enum TransferResponse: LocalizedError {
     }
 }
 
-struct Item: Decodable { let id, name, kind: String; let size: Int64 }
+struct Item: Decodable {
+    let id, name, kind: String
+    let size: Int64
+    let sha256: String?
+}
 final class Transfer {
     let peer: Peer
     let session: URLSession
@@ -120,7 +124,7 @@ final class Transfer {
     }
 
     func call(_ path: String, _ method: String = "GET", headers: [String:String] = [:],
-              query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
+              query: [URLQueryItem] = [], body: Data? = nil, contentRange: String? = nil) async throws -> Data {
         var parts = URLComponents()
         parts.scheme = "https"; parts.host = peer.host; parts.port = 48731; parts.path = path
         if !query.isEmpty { parts.queryItems = query }
@@ -153,6 +157,11 @@ final class Transfer {
         if status == 422 { throw Failure("The file changed or could not be verified. Choose it again to send a fresh copy.") }
         guard (200...299).contains(status) else {
             throw Failure(status == 401 ? "Pairing expired or revoked. Open Pair iPhone on the PC." : "PC returned HTTP \(status).")
+        }
+        if let contentRange {
+            guard status == 206, (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range") == contentRange else {
+                throw Failure("The PC returned an unexpected file range. Check for deliveries again to resume.")
+            }
         }
         return data
     }
@@ -218,6 +227,17 @@ final class Transfer {
         return Double(bytes) / max(0.001, seconds)
     }
 
+    private func fileDigest(_ url: URL) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while let data = try file.read(upToCount: Int(chunk)), !data.isEmpty {
+            try Task.checkCancellation()
+            hash.update(data: data)
+        }
+        return hash.finalize().map { String(format: "%02X", $0) }.joined()
+    }
+
     func collect(progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let items = try JSONDecoder().decode([Item].self, from: await call("/queue"))
         let fm = FileManager.default
@@ -248,7 +268,8 @@ final class Transfer {
                     let end = offset + min(chunk, item.size - offset) - 1
                     let data: Data
                     do {
-                        data = try await call(path, headers: ["Range":"bytes=\(offset)-\(end)"])
+                        data = try await call(path, headers: ["Range":"bytes=\(offset)-\(end)"],
+                                              contentRange: "bytes \(offset)-\(end)/\(item.size)")
                     } catch TransferResponse.deliveryRemoved {
                         try out.close()
                         try? fm.removeItem(at: marker)
@@ -264,6 +285,11 @@ final class Transfer {
                 try out.synchronize()
                 try out.close()
                 try Task.checkCancellation()
+                if let expected = item.sha256, try fileDigest(partial) != expected.uppercased() {
+                    try? fm.removeItem(at: marker)
+                    try fm.removeItem(at: partial)
+                    throw Failure("The download of \(item.name) could not be verified. Check for deliveries again to download a fresh copy.")
+                }
                 let original = docs.appendingPathComponent(item.name)
                 var dest = original
                 var suffix = 2

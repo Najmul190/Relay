@@ -8,7 +8,7 @@ Extract dist/Relay-Windows.zip to a permanent folder. Run Relay.exe with the .NE
 
 Use the [Windows migration guide](docs/windows-migration.md) to inspect and move an existing tray installation with its pairing intact. The **Build and test Windows** workflow publishes a ZIP after its transfer self-test passes.
 
-Double-click the tray icon to see pending and received files. Drop files or folders into the window to queue them for your iPhone. Cancel a waiting delivery from the queue or open a received file from the same window.
+Double-click the tray icon to see pending and received files, along with sent and cancelled deliveries. Drop files or folders into the window to queue them. Select a failed send in the window to retry it. Clearing sent history keeps received files and pending deliveries.
 
 Use the tray menu to enable startup and Explorer integration. This is opt-in and reversible from the same menu. Windows 11 lists the send action under Show more options. The PC queues a local copy of each file and turns folders into ZIPs. Allow space for the copies. Open Relay on your iPhone to collect them into Files → On My iPhone → Relay.
 
@@ -37,6 +37,7 @@ To benchmark, build Release and run `python Windows/measure.py`. This launches t
 - If the PC changes IP address, enter its new local IPv4 address under Connection on the phone. The saved certificate still has to match. Prefer a DHCP reservation. No automatic discovery yet.
 - If pairing fails after the PC accepts it, use Forget iPhone and pair again. Removing the PC on the phone alone does not revoke credentials on Windows.
 - Retry an interrupted upload by selecting the same unchanged file with the same name from the same app or extension. Uploads hash the file first. Downloads resume on the next collection. The Share Sheet may rename or convert media, which can prevent resume. For large files use the in-app picker. ZIP iPhone folders in Files before sending. Windows folder sends reject linked items and folders containing Relay’s private data.
+- Matching current builds verify a SHA-256 checksum before saving a transfer. Earlier versions can still transfer using their original protocol.
 - Queued files stay on disk until acknowledged. Revocation isolates old queues but does not erase them. Partial uploads, receipts, old queues and the PC identity live under %LOCALAPPDATA%/Relay. Keep this folder private. There is no automatic cleanup or quota yet.
 - This is an early build for a trusted home LAN. Only private, link-local and loopback IPv4 clients are accepted. Do not forward the port. Startup, Explorer, camera, signing, App Group access and physical device transfers still need end-to-end verification.
 

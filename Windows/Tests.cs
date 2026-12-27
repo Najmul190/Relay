@@ -99,8 +99,14 @@ static class Tests
         hub.Enqueue(file);
         Check(hub.Pending()==1);
         var item=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
+        Check(item.Sha256==Hub.Digest("abcdef"));
         client.DefaultRequestHeaders.Range=new RangeHeaderValue(3,null);
-        Check(await client.GetStringAsync("/queue/"+item.Id)=="def");
+        using (var ranged=await client.GetAsync("/queue/"+item.Id))
+        {
+            Check(ranged.StatusCode==HttpStatusCode.PartialContent);
+            Check(ranged.Content.Headers.ContentRange?.ToString()=="bytes 3-5/6");
+            Check(await ranged.Content.ReadAsStringAsync()=="def");
+        }
         client.DefaultRequestHeaders.Range=null;
         hub.Forget();
         Check((await client.GetAsync("/queue")).StatusCode==HttpStatusCode.Unauthorized);

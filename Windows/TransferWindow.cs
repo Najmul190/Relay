@@ -4,7 +4,9 @@ using Microsoft.Win32;
 
 sealed class TransferWindow : Form
 {
+    sealed record FailedSend(string Path, string Reason);
     readonly Hub hub;
+    readonly Dictionary<string, FailedSend> failures = new(StringComparer.OrdinalIgnoreCase);
     readonly Label connection = new() { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
     readonly Label feedback = new() { AutoSize = true, MaximumSize = new Size(600, 0) };
     readonly ListView transfers = new()
@@ -18,6 +20,7 @@ sealed class TransferWindow : Form
     readonly Button open = new() { Text = "Open received files", AutoSize = true };
     readonly Button cancel = new() { Text = "Cancel delivery", AutoSize = true };
     readonly Button clear = new() { Text = "Clear sent history", AutoSize = true };
+    readonly Button retry = new() { Text = "Retry selected", AutoSize = true };
     readonly Label title = new() { Text = "Relay", AutoSize = true };
     bool copying;
 
@@ -52,6 +55,7 @@ sealed class TransferWindow : Form
         actions.Controls.AddRange([send, folder, pair, open]);
         var footer = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 0) };
         footer.Controls.Add(cancel);
+        footer.Controls.Add(retry);
         footer.Controls.Add(clear);
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(connection, 0, 1);
@@ -73,7 +77,11 @@ sealed class TransferWindow : Form
             if (dialog.ShowDialog(this) == DialogResult.OK) await QueueFiles([dialog.SelectedPath]);
         };
         open.Click += (_, _) => OpenPath(hub.Inbox);
-        transfers.SelectedIndexChanged += (_, _) => UpdateActions();
+        transfers.SelectedIndexChanged += (_, _) =>
+        {
+            UpdateActions();
+            if (!copying && Selection is FailedSend failure) feedback.Text = failure.Reason;
+        };
         transfers.DoubleClick += (_, _) => OpenSelection();
         transfers.KeyDown += (_, e) =>
         {
@@ -93,6 +101,10 @@ sealed class TransferWindow : Form
                 "Clear history", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             try { hub.ClearHistory(); RefreshTransfers(); }
             catch (Exception error) { feedback.Text = error.Message; }
+        };
+        retry.Click += async (_, _) =>
+        {
+            if (Selection is FailedSend failure) await QueueFiles([failure.Path]);
         };
         foreach (var control in new Control[] { this, transfers })
         {
@@ -143,7 +155,7 @@ sealed class TransferWindow : Form
         transfers.BackColor = highContrast ? SystemColors.Window : dark ? Color.FromArgb(35, 40, 44) : Color.White;
         transfers.ForeColor = highContrast ? SystemColors.WindowText : ForeColor;
         transfers.OwnerDraw = !highContrast;
-        foreach (var button in new[] { send, folder, pair, open, cancel, clear })
+        foreach (var button in new[] { send, folder, pair, open, cancel, retry, clear })
         {
             button.FlatStyle = highContrast ? FlatStyle.System : FlatStyle.Flat;
             if (highContrast) { button.UseVisualStyleBackColor = true; continue; }
@@ -165,6 +177,7 @@ sealed class TransferWindow : Form
         send.Enabled = folder.Enabled = paired && !copying;
         pair.Visible = !paired;
         cancel.Enabled = Selection is Item;
+        retry.Enabled = paired && !copying && Selection is FailedSend;
     }
 
     public void RefreshTransfers()
@@ -183,6 +196,11 @@ sealed class TransferWindow : Form
             transfers.Items.Clear();
             foreach (var item in pending)
                 AddRow(item.Name, "Waiting", item.Size, "", item);
+            foreach (var failure in failures.Values)
+            {
+                var row = new ListViewItem([Path.GetFileName(failure.Path), "Failed", "", ""]) { Tag = failure };
+                transfers.Items.Add(row);
+            }
             foreach (var file in new DirectoryInfo(hub.Inbox).EnumerateFiles()
                 .OrderByDescending(file => file.CreationTimeUtc).Take(100))
                 AddRow(file.Name, "Received", file.Length, file.CreationTime.ToString("g"), file.FullName);
@@ -217,8 +235,17 @@ sealed class TransferWindow : Form
             {
                 if (IsDisposed) break;
                 feedback.Text = $"Preparing {Path.GetFileName(path)} ({added + errors.Count + 1} of {paths.Length})…";
-                try { await Task.Run(() => hub.Enqueue(path)); added++; }
-                catch (Exception error) { errors.Add($"{Path.GetFileName(path)}: {error.Message}"); }
+                try
+                {
+                    await Task.Run(() => hub.Enqueue(path));
+                    failures.Remove(path);
+                    added++;
+                }
+                catch (Exception error)
+                {
+                    failures[path] = new FailedSend(path, error.Message);
+                    errors.Add($"{Path.GetFileName(path)}: {error.Message}");
+                }
             }
         }
         finally
@@ -236,6 +263,7 @@ sealed class TransferWindow : Form
     void OpenSelection()
     {
         if (Selection is string path) OpenPath(path);
+        else if (Selection is FailedSend failure) feedback.Text = failure.Reason;
     }
 
     void OpenPath(string path)

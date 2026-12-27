@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Buffers;
 
-record Item(Guid Id, string Name, long Size, string Kind);
+record Item(Guid Id, string Name, long Size, string Kind, string? Sha256 = null);
 record DeliveryRecord(Item Item, string Status, DateTime FinishedUtc);
 class Hub
 {
@@ -148,7 +148,9 @@ class Hub
                 if(Inside(Root,Path.GetFullPath(source))) throw new InvalidOperationException("Relay app data is private.");
                 File.Copy(source,dst);
             }
-            var item=new Item(id,Path.GetFileName(source),new FileInfo(dst).Length,kind);
+            using var payload = File.OpenRead(dst);
+            var item=new Item(id,Path.GetFileName(source),payload.Length,kind,Convert.ToHexString(SHA256.HashData(payload)));
+            payload.Close();
             File.WriteAllText(dst+".tmp",JsonSerializer.Serialize(item));
             lock(gate)
             {
