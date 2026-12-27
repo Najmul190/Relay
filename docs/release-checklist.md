@@ -23,6 +23,7 @@
 - Follow the [migration guide](windows-migration.md). Check the original and new executable paths, and confirm the new rule uses Private networks, TCP 48731 and the local subnet. Verify that existing pairing, pending deliveries and received files survive.
 - Apply an in-place update, then restore the previous program. Verify that the executable path, firewall rule, startup command, pairing and pending deliveries survive both operations.
 - Sign out and back in with startup enabled. Send from the phone without opening Relay on Windows. Check Explorer integration with a file and a folder.
+- Keep the Windows transfer window open and send a file from Explorer. Verify that the new delivery appears while Explorer still has focus and that the previous transfer selection is preserved.
 - In the Windows transfer window, select a received file with spaces and a comma in its name. Verify that **Show in Explorer**, Enter and double-click each open its containing folder with that file selected.
 - Send two notes from iPhone. Select the earlier note in the Windows transfer list, use **Copy text** and Ctrl+C, and paste into Notepad to verify the selected content.
 - Switch among the Windows transfer filters and use Ctrl+F to find a file by part of its name. Check that the filter still applies, then press Escape in the search field to restore the selected view.

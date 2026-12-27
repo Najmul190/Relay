@@ -36,7 +36,8 @@ sealed class TransferWindow : Form
         Width = 126, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Filter transfers"
     };
     readonly TextBox search = new() { Width = 160, PlaceholderText = "Search filenames", AccessibleName = "Search filenames" };
-    readonly System.Windows.Forms.Timer searchDelay = new() { Interval = 180 };
+    readonly System.Windows.Forms.Timer refreshDelay = new() { Interval = 180 };
+    FileSystemWatcher? queueWatcher;
     readonly Label empty = new() { AutoSize = true, Visible = false, Margin = new Padding(10, 6, 0, 0) };
     TrustedPhone[] devices = [];
     bool copying;
@@ -117,11 +118,11 @@ sealed class TransferWindow : Form
         filter.SelectedIndexChanged += (_, _) => RefreshTransfers();
         search.TextChanged += (_, _) =>
         {
-            searchDelay.Stop();
+            refreshDelay.Stop();
             if (search.TextLength == 0) RefreshTransfers();
-            else searchDelay.Start();
+            else refreshDelay.Start();
         };
-        searchDelay.Tick += (_, _) => RefreshTransfers();
+        refreshDelay.Tick += (_, _) => RefreshTransfers();
         KeyDown += (_, e) =>
         {
             if (e.KeyData == (Keys.Control | Keys.F))
@@ -224,10 +225,56 @@ sealed class TransferWindow : Form
         transfers.DrawItem += (_, e) => e.DrawDefault = true;
         transfers.DrawSubItem += (_, e) => e.DrawDefault = true;
         Activated += (_, _) => { ApplyTheme(); RefreshTransfers(); };
-        Shown += (_, _) => { ApplyTheme(); ResizeColumns(); };
+        Shown += (_, _) => { ApplyTheme(); ResizeColumns(); WatchQueue(); RefreshTransfers(); };
         staleProgress.Tick += (_, _) =>
             RenderReceiveProgress("Transfer paused. Select the same file on your iPhone to resume.");
-        FormClosed += (_, _) => { staleProgress.Dispose(); searchDelay.Dispose(); title.Font.Dispose(); };
+        FormClosed += (_, _) =>
+        {
+            var watcher = queueWatcher;
+            queueWatcher = null;
+            watcher?.Dispose();
+            staleProgress.Dispose();
+            refreshDelay.Dispose();
+            title.Font.Dispose();
+        };
+    }
+
+    void WatchQueue()
+    {
+        // Explorer queues files in a separate Relay process. The records are
+        // published by rename, so watch for changes to names, not file contents.
+        var watcher = new FileSystemWatcher(hub.Root, "*.json")
+        {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.FileName,
+            SynchronizingObject = this
+        };
+        bool IsQueueRecord(string path)
+        {
+            var directory = Path.GetDirectoryName(path);
+            return string.Equals(directory, hub.Queue, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(directory, hub.FailedSendDirectory, StringComparison.OrdinalIgnoreCase);
+        }
+        void ScheduleRefresh()
+        {
+            if (queueWatcher != watcher) return;
+            refreshDelay.Stop();
+            refreshDelay.Start();
+        }
+        watcher.Created += (_, e) => { if (IsQueueRecord(e.FullPath)) ScheduleRefresh(); };
+        watcher.Deleted += (_, e) => { if (IsQueueRecord(e.FullPath)) ScheduleRefresh(); };
+        watcher.Renamed += (_, e) =>
+        {
+            if (IsQueueRecord(e.FullPath) || IsQueueRecord(e.OldFullPath)) ScheduleRefresh();
+        };
+        watcher.Error += (_, _) => ScheduleRefresh();
+        queueWatcher = watcher;
+        try { watcher.EnableRaisingEvents = true; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            queueWatcher = null;
+            watcher.Dispose();
+        }
     }
 
     void ConfigureReceivedMenu(Action<string> revealFile, Action<string> writeClipboard)
@@ -385,7 +432,7 @@ sealed class TransferWindow : Form
     public void RefreshTransfers()
     {
         if (IsDisposed) return;
-        searchDelay.Stop();
+        refreshDelay.Stop();
         var selected = Selection;
         var focused = transfers.FocusedItem?.Tag;
         refreshing = true;

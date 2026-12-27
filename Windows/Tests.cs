@@ -10,6 +10,7 @@ static class Tests
 {
     public static void Window(string? screenshot)
     {
+        TestExternalQueueUpdates();
         var root = Directory.CreateTempSubdirectory("RelayWindowTest");
         try
         {
@@ -232,6 +233,57 @@ static class Tests
             window.Close();
         }
         finally { root.Delete(true); }
+    }
+
+    static void TestExternalQueueUpdates()
+    {
+        var root = Directory.CreateTempSubdirectory("RelayQueueWindowTest");
+        try
+        {
+            var hub = new Hub(Path.Combine(root.FullName, "profile"), Path.Combine(root.FullName, "inbox"));
+            File.WriteAllText(Path.Combine(hub.Root, "phone"), Hub.Digest(new string('a', 64)));
+            var phone = hub.Phones().Single();
+            var first = Path.Combine(root.FullName, "First.txt");
+            var explorerFile = Path.Combine(root.FullName, "From Explorer.txt");
+            File.WriteAllText(first, "First file");
+            File.WriteAllText(explorerFile, "Explorer file");
+            hub.Enqueue(first, phone);
+
+            using var window = new TransferWindow(hub, _ => throw new InvalidOperationException("Already paired"));
+            bool shown = false;
+            window.Shown += (_, _) => shown = true;
+            window.Show();
+            WaitForWindow(() => shown, "The transfer window did not show.");
+            var list = window.Controls[0].Controls.OfType<ListView>().Single();
+            list.Items[0].Selected = true;
+            list.Items[0].Focused = true;
+
+            // Explorer uses its own Hub instance and does not raise events on the window's Hub.
+            var explorer = new Hub(hub.Root, hub.Inbox);
+            explorer.Enqueue(explorerFile, phone);
+            WaitForWindow(() => list.Items.Cast<ListViewItem>().Any(row => row.Text == "From Explorer.txt"),
+                "A send from Explorer should appear without reactivating the window.");
+            var original = list.Items.Cast<ListViewItem>().Single(row => row.Text == "First.txt");
+            if (!original.Selected || !original.Focused)
+                throw new InvalidOperationException("An Explorer send should keep the current selection and keyboard focus.");
+
+            ExpectMissing(() => explorer.Enqueue(Path.Combine(root.FullName, "Missing from Explorer.txt"), phone));
+            WaitForWindow(() => list.Items.Cast<ListViewItem>().Any(row => row.Text == "Missing from Explorer.txt" &&
+                row.SubItems[1].Text == "Failed"), "A failed send from Explorer should appear in the open window.");
+            window.Close();
+        }
+        finally { root.Delete(true); }
+    }
+
+    static void WaitForWindow(Func<bool> condition, string message)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && elapsed.Elapsed < TimeSpan.FromSeconds(8))
+        {
+            Application.DoEvents();
+            Thread.Sleep(20);
+        }
+        if (!condition()) throw new InvalidOperationException(message);
     }
 
     static void TestReceivedLink(TransferWindow window, ListView list, string inbox)

@@ -21,6 +21,7 @@ class Hub
     const int MaxFileNameLength = 255;
     public static readonly TimeSpan InviteLifetime = TimeSpan.FromMinutes(3);
     public readonly string Root, Inbox, Queue;
+    internal string FailedSendDirectory => Path.Combine(Root, "failed");
     readonly PhoneRegistry phones;
     readonly string history;
     readonly FailedSends failedSends;
@@ -45,7 +46,7 @@ class Hub
         Queue = Directory.CreateDirectory(Path.Combine(root,"queue")).FullName;
         phones = new PhoneRegistry(Root);
         history = Path.Combine(Root, "history");
-        failedSends = new FailedSends(Path.Combine(Root, "failed"));
+        failedSends = new FailedSends(FailedSendDirectory);
         identity=new Lazy<X509Certificate2>(()=>OpenIdentity(Path.Combine(root,"identity.pfx")));
     }
     static X509Certificate2 OpenIdentity(string path)
