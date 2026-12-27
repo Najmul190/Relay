@@ -2,8 +2,10 @@ using System.Net;
 using System.Net.Sockets;
 
 const int ChunkSize = 4 * 1024 * 1024;
-const int UploadSize = ChunkSize + 17;
-const int DownloadSize = ChunkSize + 23;
+const int FullChunks = 16;
+const int UploadTail = 17;
+const int DownloadTail = 23;
+const int InterruptionOffset = (FullChunks / 2) * ChunkSize;
 const string DownloadName = "from-pc.bin";
 const string UploadName = "from-phone.bin";
 
@@ -15,9 +17,16 @@ if (args is ["serve", var workspace, var invitationFile])
     Directory.CreateDirectory(workspace);
     var hub = new Hub(Path.Combine(workspace, "profile"), Path.Combine(workspace, "inbox"));
     var source = Path.Combine(workspace, DownloadName);
-    var bytes = new byte[DownloadSize];
-    Array.Fill(bytes, (byte)0x41);
-    File.WriteAllBytes(source, bytes);
+    using (var output = File.Create(source))
+    {
+        var block = new byte[ChunkSize];
+        for (int index = 0; index <= FullChunks; index++)
+        {
+            int count = index == FullChunks ? DownloadTail : ChunkSize;
+            Array.Fill(block, (byte)(0x41 + index), 0, count);
+            output.Write(block, 0, count);
+        }
+    }
 
     int seeded = 0;
     hub.QueueChanged += () =>
@@ -43,10 +52,19 @@ else if (args is ["verify", var resultWorkspace])
     var upload = Path.Combine(resultWorkspace, "inbox", UploadName);
     if (Directory.GetFiles(Path.Combine(resultWorkspace, "inbox")).Length != 1)
         throw new InvalidOperationException("Expected exactly one received upload.");
-    var expected = new byte[UploadSize];
-    Array.Fill(expected, (byte)0x53);
-    if (!File.ReadAllBytes(upload).AsSpan().SequenceEqual(expected))
-        throw new InvalidOperationException("The upload received by the server differs from the simulator's file.");
+    using (var input = File.OpenRead(upload))
+    {
+        if (input.Length != FullChunks * ChunkSize + UploadTail)
+            throw new InvalidOperationException("The upload received by the server has the wrong length.");
+        var block = new byte[ChunkSize];
+        for (int index = 0; index <= FullChunks; index++)
+        {
+            int count = index == FullChunks ? UploadTail : ChunkSize;
+            input.ReadExactly(block, 0, count);
+            if (block.AsSpan(0, count).IndexOfAnyExcept((byte)(0x53 + index)) >= 0)
+                throw new InvalidOperationException($"Upload block {index + 1} differs from the simulator’s file.");
+        }
+    }
     if (Directory.EnumerateFileSystemEntries(Path.Combine(resultWorkspace, "profile", "queue")).Any())
         throw new InvalidOperationException("The simulator did not acknowledge the download.");
     if (Directory.EnumerateFiles(Path.Combine(resultWorkspace, "profile", "history"), "*.Sent.json").Count() != 1)
@@ -60,7 +78,7 @@ else if (args is ["verify", var resultWorkspace])
     string[] trace = File.Exists(tracePath) ? File.ReadAllLines(tracePath) : [];
     if (!trace.SequenceEqual(expectedTrace))
         throw new InvalidOperationException($"Expected all seven recovery events. Observed: {string.Join(", ", trace)}");
-    Console.WriteLine("The server verified upload bytes, one download receipt, and all three connection-loss recoveries.");
+    Console.WriteLine("The server verified the 64 MiB upload and its tail, one download receipt, and all three connection-loss recoveries.");
 }
 else
 {
@@ -72,8 +90,9 @@ static void InjectConnectionLoss(WebApplication app, string workspace)
     var tracePath = Path.Combine(workspace, "recovery.txt");
     var recorded = new HashSet<string>(StringComparer.Ordinal);
     int uploadDropped = 0, downloadDropped = 0, acknowledgementDropped = 0;
-    var secondOffset = ChunkSize.ToString();
-    var missingRange = $"bytes={ChunkSize}-{DownloadSize - 1}";
+    var lostUploadOffset = FormattableString.Invariant($"{InterruptionOffset}");
+    var resumedUploadOffset = FormattableString.Invariant($"{InterruptionOffset + ChunkSize}");
+    var missingRange = FormattableString.Invariant($"bytes={InterruptionOffset}-{InterruptionOffset + ChunkSize - 1}");
 
     void Record(string step)
     {
@@ -86,10 +105,10 @@ static void InjectConnectionLoss(WebApplication app, string workspace)
         var request = context.Request;
         bool upload = request.Path.StartsWithSegments("/upload");
         bool delivery = request.Path.StartsWithSegments("/queue", out var remainder) && remainder.HasValue;
-        bool secondRange = delivery && HttpMethods.IsGet(request.Method) && request.Headers.Range == missingRange;
-        if (secondRange && Interlocked.Exchange(ref downloadDropped, 1) == 0)
+        bool interruptedRange = delivery && HttpMethods.IsGet(request.Method) && request.Headers.Range == missingRange;
+        if (interruptedRange && Interlocked.Exchange(ref downloadDropped, 1) == 0)
         {
-            // The first range already reached the phone. The next request must
+            // Earlier ranges already reached the phone. The next request must
             // repeat only the missing range after the socket closes.
             Record("download-range-lost");
             context.Abort();
@@ -99,7 +118,7 @@ static void InjectConnectionLoss(WebApplication app, string workspace)
         await next();
         if (context.Response.StatusCode is < 200 or >= 300) return;
 
-        if (upload && HttpMethods.IsPut(request.Method) && request.Query["offset"] == "0" &&
+        if (upload && HttpMethods.IsPut(request.Method) && request.Query["offset"] == lostUploadOffset &&
             Interlocked.Exchange(ref uploadDropped, 1) == 0)
         {
             // The real endpoint has written the chunk and returned OK. Lose only the reply.
@@ -108,9 +127,9 @@ static void InjectConnectionLoss(WebApplication app, string workspace)
         }
         else if (upload && HttpMethods.IsGet(request.Method) && Volatile.Read(ref uploadDropped) != 0)
             Record("upload-offset-checked");
-        else if (upload && HttpMethods.IsPut(request.Method) && request.Query["offset"] == secondOffset)
+        else if (upload && HttpMethods.IsPut(request.Method) && request.Query["offset"] == resumedUploadOffset)
             Record("upload-resumed");
-        else if (secondRange)
+        else if (interruptedRange)
             Record("download-range-retried");
         else if (delivery && HttpMethods.IsDelete(request.Method))
         {

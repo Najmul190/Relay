@@ -4,6 +4,9 @@ import XCTest
 @testable import Relay
 
 final class RelayInteropTests: XCTestCase {
+    private let chunk = 4 * 1024 * 1024
+    private let fullChunks = 16
+
     @MainActor
     func testActualHTTPSPairingAndInterruptedTransfers() async throws {
         guard let url = Bundle(for: Self.self).url(forResource: "RelayInteropFixture", withExtension: "json") else {
@@ -33,23 +36,50 @@ final class RelayInteropTests: XCTestCase {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let chunk = 4 * 1024 * 1024
+        let uploadTail = 17
+        let downloadTail = 23
         let upload = root.appendingPathComponent("from-phone.bin")
-        try Data(repeating: 0x53, count: chunk + 17).write(to: upload)
+        try writeUpload(to: upload, tail: uploadTail)
         var uploadProgress: [Int64] = []
         try await client.send(upload) { uploadProgress.append($0.completed) }
-        // The first PUT was committed by the server, but the response never came back.
-        // The fixture independently checks the offset query and the next PUT.
-        XCTAssertEqual(uploadProgress.last, Int64(chunk + 17))
+        // The server commits the ninth chunk and drops its reply. The client
+        // checks the persisted offset before appending the remaining chunks.
+        let lostReply = fullChunks / 2 + 1
+        let completedChunks = (1...fullChunks).map { Int64($0 * chunk) }
+        let confirmedChunks: [Int64] = completedChunks.enumerated().compactMap { index, size in
+            index + 1 == lostReply ? nil : size
+        }
+        XCTAssertEqual(uploadProgress, confirmedChunks + [Int64(fullChunks * chunk + uploadTail)])
 
         var downloadProgress: [Int64] = []
         let count = try await client.collect(into: inbox, staging: staging) { downloadProgress.append($0.completed) }
         XCTAssertEqual(count, 1)
-        XCTAssertEqual(downloadProgress, [Int64(chunk), Int64(chunk + 23)])
-        let file = try Data(contentsOf: inbox.appendingPathComponent("from-pc.bin"))
-        XCTAssertTrue(file == Data(repeating: 0x41, count: chunk + 23))
+        XCTAssertEqual(downloadProgress, completedChunks + [Int64(fullChunks * chunk + downloadTail)])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path), ["from-pc.bin"])
+        try verifyDownload(inbox.appendingPathComponent("from-pc.bin"), tail: downloadTail)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
         let pending = try await client.call("/queue")
         XCTAssertTrue(try JSONDecoder().decode([Item].self, from: pending).isEmpty)
+    }
+
+    private func writeUpload(to url: URL, tail: Int) throws {
+        try Data().write(to: url)
+        let file = try FileHandle(forWritingTo: url)
+        defer { try? file.close() }
+        for index in 0...fullChunks {
+            let count = index == fullChunks ? tail : chunk
+            try file.write(contentsOf: Data(repeating: UInt8(0x53 + index), count: count))
+        }
+    }
+
+    private func verifyDownload(_ url: URL, tail: Int) throws {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        for index in 0...fullChunks {
+            let count = index == fullChunks ? tail : chunk
+            let block = try file.read(upToCount: count)
+            XCTAssertEqual(block, Data(repeating: UInt8(0x41 + index), count: count), "Download block \(index + 1)")
+        }
+        XCTAssertTrue(try file.read(upToCount: 1)?.isEmpty ?? true)
     }
 }

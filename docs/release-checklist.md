@@ -3,7 +3,7 @@
 ## Hosted checks
 
 - Run **Build and test Windows**. Verify the transfer self-test, including upload resume and download ranges beyond 4 GiB on a sparse fixture, the transfer-window smoke test, packaging and signing preflight, in-place update and rollback checks, and 32 MiB benchmark. Compare private memory and idle CPU on equivalent hardware and builds.
-- Run **Build iPhone packages** with simulator tests enabled. Verify the first-run screen and the real HTTPS round trip against the shared Relay server code on the hosted Mac. The test checks pairing, a mismatched certificate, and recovery after dropping an accepted upload chunk's response, a download range request, and the final acknowledgement response. Download both the LiveContainer and SideStore artifacts from that run.
+- Run **Build iPhone packages** with simulator tests enabled. Verify the first-run screen and the real HTTPS round trip against the shared Relay server code on the hosted Mac. The test checks pairing, a mismatched certificate, and 64 MiB plus a short final chunk in each direction. It drops an accepted upload chunk's response, a download range request, and the final acknowledgement response, then verifies the saved files byte for byte. Download both the LiveContainer and SideStore artifacts from that run.
 - Use matching artifacts from the same candidate commit for physical testing.
 
 ## Existing installation on a Windows PC and iPhone
@@ -16,6 +16,7 @@
 - Install an update of the currently paired IPA variant. Check system light and dark appearance and large text on the iPhone. Verify Files imports, Photos imports, file preview, sharing and text copy.
 - On SideStore, verify the app and Share Sheet both use the same pairing. On LiveContainer, check Files with Fix File Picker enabled.
 - Test with a small file, a large video, two files with the same name and an empty file. Compare file sizes and SHA-256 checksums after transfer. Disconnect Wi-Fi midway through a large transfer in each direction, reconnect it within a few seconds, and verify that the current transfer resumes. Repeat with a longer outage and verify that selecting the same file or checking deliveries resumes the saved partial without creating a duplicate.
+- Transfer a file larger than 4 GiB in both directions over Wi-Fi. Verify its size and checksum.
 - Send three items from Files, Photos and the SideStore Share Sheet. Use a large second item so you can cancel after the first is confirmed. Verify the PC confirmation count, then select the second and third items again. Check that the first file appears only once in the Windows inbox.
 - Queue a PC file while the iPhone is unavailable. Open Relay on the phone. Verify the result before checking that the Windows queue cleared.
 - Change the Windows IPv4 address while keeping both devices on the same LAN. Check for deliveries without editing the address and verify that Relay reconnects and shows the new address. Test sending from the SideStore Share Sheet and from LiveContainer after another address change. Turn off local discovery on the network and verify that manual address entry still works. Verify revocation using a disposable pairing after the other checks.
