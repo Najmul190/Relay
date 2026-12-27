@@ -83,6 +83,40 @@ If the timeout returns, start with the installed `Relay.exe` and the read-only `
 - Pair two phones and name them. Use the transfer window, the tray and Explorer to verify that a send goes only to the selected iPhone. Change one phone to Send to PC only and verify its queue pauses while uploads still work. Restore receiving and check that queued items arrive. Change the other phone to Receive from PC only and check that sending from the app and Share Sheet gives a permissions message. Remove a phone with a file still queued for it. Save a local copy from the Undelivered row, open the saved file, then discard the staged copy. Verify that the other iPhone stays paired and keeps its own queue.
 - Upload two files with the same name from two iPhones. Verify that the Windows progress display identifies the sending phone, and that progress stays visible for the remaining upload when the first one finishes.
 
+### Large transfer fixture
+
+Use an existing disposable file over 4 GiB or create one with the following
+PowerShell commands from a writable folder outside Relay's inbox and program
+directory. Leave space for the source, the queued copy, and the copies received
+on both devices. The command uses a new filename and stops if that name already
+exists.
+
+```powershell
+$path = Join-Path (Get-Location).ProviderPath 'Relay-large-transfer.bin'
+$file = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
+try {
+    $file.SetLength(4GB + 256MB + 17)
+    $file.WriteByte(0x52)
+    $file.Position = 4GB - 1
+    $file.WriteByte(0x4C)
+    $file.WriteByte(0x59)
+    $file.Position = $file.Length - 1
+    $file.WriteByte(0x21)
+} finally {
+    $file.Dispose()
+}
+Get-Item -LiteralPath $path | Select-Object Name, Length
+Get-FileHash -Algorithm SHA256 -LiteralPath $path
+```
+
+Send this file through Relay and return the copy from the iPhone without
+exporting it through an app that changes file contents. For recovery beyond
+4 GiB, interrupt the transfer after it passes that point, resume, and confirm
+the final bytes arrive. Use a larger file if your network makes the remaining
+256 MiB transfer too quickly to interrupt. Record the results in each direction
+and compare the returned file's length and SHA-256 with the source. The
+generated fixture's length is 4,563,402,769 bytes.
+
 ## Remaining product work
 
 - Sign an approved Windows candidate with the maintainer’s authorized certificate, then verify it on an independent Windows machine using the [signing guide](windows-signing.md).
