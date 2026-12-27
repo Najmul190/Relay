@@ -171,6 +171,7 @@ static class Program
             }
             catch (Exception ex) { System.Windows.Forms.MessageBox.Show(ex.Message, "Relay"); }
         });
+        menu.Items.Add("Allow Relay through Windows Firewall", null, async (_, _) => await LanFirewall.OfferAccess(automatic: false));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => Quit());
 
@@ -186,7 +187,11 @@ static class Program
 
         if (args.Length == 0)
         {
-            wpfApp.Startup += (_, _) => OpenWindow();
+            wpfApp.Startup += (_, _) =>
+            {
+                OpenWindow();
+                _ = LanFirewall.OfferAccess(automatic: true);
+            };
         }
 
         wpfApp.Run();

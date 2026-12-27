@@ -730,7 +730,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel>
+                                <StackPanel Margin="0,0,12,0">
                                     <TextBlock Text="PC IPv4 address"
                                                FontSize="12"
                                                Foreground="{StaticResource MutedTextBrush}" />
@@ -738,6 +738,7 @@
                                                Text="Detecting..."
                                                FontFamily="Cascadia Mono, Consolas, Segoe UI"
                                                FontSize="13"
+                                               TextWrapping="Wrap"
                                                Foreground="{StaticResource PrimaryTextBrush}"
                                                Margin="0,2,0,0" />
                                 </StackPanel>
@@ -754,13 +755,37 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Margin="0,0,10,0">
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="Windows Firewall"
+                                               FontSize="12"
+                                               Foreground="{StaticResource MutedTextBrush}" />
+                                    <TextBlock x:Name="FirewallStatusText"
+                                               Text="Checking Private network rule..."
+                                               FontSize="12.5"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button x:Name="FirewallButton"
+                                        Grid.Column="1"
+                                        Content="Allow firewall"
+                                        Style="{StaticResource QuietRowButton}"
+                                        VerticalAlignment="Center"
+                                        Click="AllowFirewall_Click" />
+                            </Grid>
+                            <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,12" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
                                     <TextBlock Text="Received files folder"
                                                FontSize="12"
                                                Foreground="{StaticResource MutedTextBrush}" />
                                     <TextBlock x:Name="InboxPathText"
                                                FontSize="12.5"
-                                               TextTrimming="CharacterEllipsis"
+                                               TextWrapping="Wrap"
                                                Foreground="{StaticResource SecondaryTextBrush}"
                                                Margin="0,2,0,0" />
                                 </StackPanel>

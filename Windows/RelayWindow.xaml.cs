@@ -123,6 +123,7 @@ public partial class RelayWindow : Window
             : "No iPhone paired yet. Open Transfer to scan the pairing QR code.";
 
         UpdateLocalIpSummary();
+        UpdateFirewallStatus();
         UpdateIntegrationStatus();
         RefreshQueue();
         RefreshReceived();
@@ -171,16 +172,54 @@ public partial class RelayWindow : Window
     {
         try
         {
-            return Dns.GetHostAddresses(Dns.GetHostName())
+            var all = Dns.GetHostAddresses(Dns.GetHostName())
                 .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip))
-                .Select(ip => ip.ToString())
-                .Distinct()
                 .ToArray();
+            var lan = all.Where(ip =>
+            {
+                var b = ip.GetAddressBytes();
+                return !(b[0] == 169 && b[1] == 254);
+            }).Select(ip => ip.ToString()).Distinct().ToArray();
+            return lan.Length > 0 ? lan : all.Select(ip => ip.ToString()).Distinct().ToArray();
         }
         catch
         {
             return [];
         }
+    }
+
+    void UpdateFirewallStatus()
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe))
+            {
+                FirewallStatusText.Text = "Could not identify executable path.";
+                return;
+            }
+            var access = LanFirewall.Check(exe);
+            FirewallStatusText.Text = access switch
+            {
+                LanFirewall.Access.Allowed => $"Allowed on Private networks (TCP {Hub.Port}).",
+                LanFirewall.Access.ApprovalRequired => $"Approval needed for inbound TCP {Hub.Port} on Private networks.",
+                LanFirewall.Access.NoPrivateNetwork => "Current network is not set to Private. Switch to Private to allow LAN transfers.",
+                LanFirewall.Access.Blocked => "Blocked by Windows Firewall policy. Review inbound rules as administrator.",
+                _ => "Check Windows Firewall settings."
+            };
+            FirewallButton.Content = access == LanFirewall.Access.Allowed ? "Check firewall" : "Allow firewall";
+        }
+        catch
+        {
+            FirewallStatusText.Text = $"Allow inbound TCP {Hub.Port} on your Private network.";
+            FirewallButton.Content = "Allow firewall";
+        }
+    }
+
+    async void AllowFirewall_Click(object sender, RoutedEventArgs e)
+    {
+        await LanFirewall.OfferAccess(automatic: false);
+        UpdateFirewallStatus();
     }
 
     void UpdateLocalIpSummary()

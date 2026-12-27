@@ -7,8 +7,28 @@ using System.Text.Json;
 
 static class Tests
 {
+    static void TestFirewallSetup()
+    {
+        var executable = Path.Combine(Path.GetTempPath(), "Relay Firewall Test", "Relay.exe");
+        var command = LanFirewall.CreateAllowCommand(executable);
+        string[] expected =
+        [
+            "advfirewall", "firewall", "add", "rule", "name=Relay (Private local network)",
+            "dir=in", "action=allow", $"program={executable}", "profile=private",
+            "protocol=TCP", "localport=48731", "remoteip=LocalSubnet", "edge=no", "enable=yes"
+        ];
+        if (!command.UseShellExecute || command.Verb != "runas" ||
+            !command.ArgumentList.SequenceEqual(expected))
+            throw new InvalidOperationException("Relay must request approval for a firewall rule scoped to its executable and the private LAN.");
+        if (LanFirewall.AllowsLocalSubnet("192.168.50.6") || !LanFirewall.AllowsLocalSubnet("LocalSubnet") ||
+            !LanFirewall.AllowsLocalSubnet("192.168.50.6, localsubnet"))
+            throw new InvalidOperationException("A rule for one address must not be reported as local subnet access.");
+        _ = LanFirewall.Check(executable);
+    }
+
     public static async Task Run()
     {
+        TestFirewallSetup();
         var root=Directory.CreateTempSubdirectory("RelayTest");
         var hub=new Hub(Path.Combine(root.FullName,"profile"),Path.Combine(root.FullName,"inbox"));
         using var receiver=new Receiver(hub,true,ex=>throw ex);
