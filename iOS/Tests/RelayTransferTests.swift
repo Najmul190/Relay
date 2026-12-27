@@ -51,6 +51,30 @@ final class RelayTransferTests: XCTestCase {
         try Transfer(Peer(host: "127.0.0.1", pin: "", key: "test"), configuration: Self.configuration())
     }
 
+    func testPermissionDenialsAreDistinctFromNetworkDenials() async throws {
+        defer { Stub.respond(using: nil) }
+        Stub.respond { request in
+            let body = request.url?.path.hasPrefix("/upload") == true ? "send-disabled" :
+                request.url?.path == "/queue" ? "receive-disabled" : ""
+            return Reply(status: 403, data: Data(body.utf8))
+        }
+        let client = try transfer()
+        do {
+            _ = try await client.call("/upload/" + UUID().uuidString)
+            XCTFail("Expected sending permission error")
+        } catch TransferPermission.sendingDisabled { }
+        do {
+            _ = try await client.call("/queue")
+            XCTFail("Expected receiving permission error")
+        } catch TransferPermission.receivingDisabled { }
+        do {
+            _ = try await client.call("/health")
+            XCTFail("Expected a network denial")
+        } catch let failure as Failure {
+            XCTAssertTrue(failure.message.contains("rejected this network"))
+        }
+    }
+
     @MainActor
     func testRediscoveryChecksThePairedPeerAndRejectsPublicAddresses() async throws {
         defer { Stub.respond(using: nil) }

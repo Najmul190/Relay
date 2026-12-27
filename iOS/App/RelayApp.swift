@@ -138,7 +138,9 @@ struct Home: View {
         guard !host.isEmpty else { return }
         run {
             let client = try await connectedPC()
-            let n = try await client.collect(progress:progress)
+            let n: Int
+            do { n = try await client.collect(progress: progress) }
+            catch TransferPermission.receivingDisabled { return "This iPhone can send to the PC. Receiving is disabled on Windows." }
             if Peer.localOnly && n > 0 { return "Saved \(n) in Relay. Tap a received file to export it." }
             return n == 0 ? "Up to date" : "Saved \(n) to Files → On My iPhone → Relay"
         }

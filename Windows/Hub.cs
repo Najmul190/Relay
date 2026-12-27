@@ -77,6 +77,12 @@ class Hub
         QueueChanged?.Invoke();
     }
 
+    public void SetAccess(TrustedPhone phone, PhoneAccess access)
+    {
+        lock (gate) phones.SetAccess(phone.Id, access);
+        QueueChanged?.Invoke();
+    }
+
     public static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
     public PendingDelivery[] PendingDeliveries()
@@ -97,7 +103,11 @@ class Hub
             .Select(path => JsonSerializer.Deserialize<Item>(File.ReadAllText(path))!)
             .ToArray();
 
-    public void CancelDelivery(PendingDelivery delivery) => FinishDelivery(delivery.Item.Id, delivery.Phone.Id, "Cancelled");
+    public void CancelDelivery(PendingDelivery delivery)
+    {
+        if (FinishDelivery(delivery.Item.Id, delivery.Phone.Id, "Cancelled")) QueueChanged?.Invoke();
+    }
+
 
     public DeliveryRecord[] DeliveryHistory(int limit)
     {
@@ -125,21 +135,21 @@ class Hub
         QueueChanged?.Invoke();
     }
 
-    void FinishDelivery(Guid id, string owner, string status)
+    bool FinishDelivery(Guid id, string owner, string status)
     {
         var path = Path.Combine(Queue, id.ToString());
         lock (gate)
         {
-            if (!phones.Contains(owner)) return;
+            if (!phones.Contains(owner)) return false;
             var meta = path + "." + owner + ".json";
-            if (!File.Exists(meta)) return;
+            if (!File.Exists(meta)) return false;
             failedSends.Remove(id);
             Directory.CreateDirectory(history);
             File.SetLastWriteTimeUtc(meta, DateTime.UtcNow);
             File.Move(meta, Path.Combine(history, $"{id}.{owner}.{status}.json"), overwrite: true);
             File.Delete(path);
         }
-        QueueChanged?.Invoke();
+        return true;
     }
     bool WasQueued(Guid id, string owner) =>
         File.Exists(Path.Combine(Queue, $"{id}.{owner}.json")) ||
@@ -221,10 +231,16 @@ class Hub
         QueueChanged?.Invoke();
     }
 
+    void RequireReceiver(string owner)
+    {
+        var access = phones.Access(owner) ?? throw new InvalidOperationException("This iPhone is no longer paired.");
+        if (access == PhoneAccess.SendOnly)
+            throw new InvalidOperationException("This iPhone is only allowed to send. Allow it to receive under Paired iPhones.");
+    }
+
     void CopyToQueue(Guid id, string source, string owner, string kind)
     {
-        lock (gate)
-            if (!phones.Contains(owner)) throw new InvalidOperationException("This iPhone is no longer paired.");
+        lock (gate) RequireReceiver(owner);
         var dst = Path.Combine(Queue, id.ToString());
         try
         {
@@ -253,7 +269,7 @@ class Hub
             File.WriteAllText(dst + ".tmp", JsonSerializer.Serialize(item));
             lock (gate)
             {
-                if (!phones.Contains(owner)) throw new InvalidOperationException("This iPhone was removed while preparing the delivery.");
+                RequireReceiver(owner);
                 File.Move(dst + ".tmp", dst + "." + owner + ".json");
             }
         }
@@ -336,14 +352,14 @@ class Hub
         app.MapGet("/health", () => Results.NoContent());
         app.MapGet("/queue", (HttpContext c) => {
             var owner = (string)c.Items["owner"]!;
-            lock (gate) return phones.Contains(owner) ? Results.Json(PendingItems(owner)) : Results.Unauthorized();
+            lock (gate) return CheckAccess(owner, upload: false) ?? Results.Json(PendingItems(owner));
         });
         app.MapGet("/queue/{id:guid}",(Guid id,HttpContext c) => {
             var path=Path.Combine(Queue,id.ToString());
             lock (gate)
             {
                 var owner = (string)c.Items["owner"]!;
-                if (!phones.Contains(owner)) return Results.Unauthorized();
+                if (CheckAccess(owner, upload: false) is { } denied) return denied;
                 if (!File.Exists(path+"."+owner+".json")) return Results.NotFound();
                 // Acknowledgement and local cancellation can remove a queued file
                 // while an already-started response still holds its read handle.
@@ -352,18 +368,39 @@ class Hub
             }
         });
         app.MapDelete("/queue/{id:guid}",(Guid id,HttpContext c) => {
-            FinishDelivery(id,(string)c.Items["owner"]!,"Sent");
+            var owner = (string)c.Items["owner"]!;
+            bool changed;
+            lock (gate)
+            {
+                if (CheckAccess(owner, upload: false) is { } denied) return denied;
+                changed = FinishDelivery(id, owner, "Sent");
+            }
+            if (changed) QueueChanged?.Invoke();
             return Results.Ok();
         });
         app.MapGet("/upload/{id:guid}",(Guid id,HttpContext c) => {
-            var path=Path.Combine(Root,c.Items["owner"]+"."+id);
-            if (UploadCommitted(path)) return Results.Text("done");
-            var partial = new FileInfo(path + ".part");
-            return Results.Text(partial.Exists ? partial.Length.ToString() : "0");
+            var owner = (string)c.Items["owner"]!;
+            lock (gate)
+            {
+                if (CheckAccess(owner, upload: true) is { } denied) return denied;
+                var path = Path.Combine(Root, owner + "." + id);
+                if (UploadCommitted(path)) return Results.Text("done");
+                var partial = new FileInfo(path + ".part");
+                return Results.Text(partial.Exists ? partial.Length.ToString() : "0");
+            }
         });
         app.MapPut("/upload/{id:guid}",Upload);
         return app;
     }
+    IResult? CheckAccess(string owner, bool upload)
+    {
+        var access = phones.Access(owner);
+        if (access == null) return Results.Unauthorized();
+        if (upload && access == PhoneAccess.ReceiveOnly) return Results.Text("send-disabled", statusCode: 403);
+        if (!upload && access == PhoneAccess.SendOnly) return Results.Text("receive-disabled", statusCode: 403);
+        return null;
+    }
+
     // A marker is written only after the partial is complete and flushed. A
     // missing partial after that point means it has already left staging.
     static bool UploadCommitted(string path) =>
@@ -399,7 +436,7 @@ class Hub
         try
         {
             lock (gate)
-                if (!phones.Contains(owner)) return Results.Unauthorized();
+                if (CheckAccess(owner, upload: true) is { } denied) return denied;
             if(UploadCommitted(path)) return Results.Ok();
             await using(var file=File.Open(path+".part",FileMode.OpenOrCreate,FileAccess.Write,FileShare.Read))
             {
@@ -425,7 +462,7 @@ class Hub
             }
             lock(gate)
             {
-                if(!phones.Contains(owner)) return Results.Unauthorized();
+                if (CheckAccess(owner, upload: true) is { } blocked) return blocked;
                 File.WriteAllText(path+".part:Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
                 using (var marker = File.Create(path + ".commit")) marker.Flush(flushToDisk: true);
                 for (int i = 1; ; i++)

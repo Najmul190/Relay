@@ -18,7 +18,7 @@
 - Queue a PC file while the iPhone is unavailable. Open Relay on the phone. Verify the result before checking that the Windows queue cleared.
 - Change the Windows IPv4 address while keeping both devices on the same LAN. Check for deliveries without editing the address and verify that Relay reconnects and shows the new address. Test sending from the SideStore Share Sheet and from LiveContainer after another address change. Turn off local discovery on the network and verify that manual address entry still works. Verify revocation using a disposable pairing after the other checks.
 
-- Pair two phones and name them. Use the transfer window, the tray and Explorer to verify that a send goes only to the selected iPhone. Remove one phone and verify that the other remains paired and keeps its queue.
+- Pair two phones and name them. Use the transfer window, the tray and Explorer to verify that a send goes only to the selected iPhone. Change one phone to Send to PC only and verify its queue pauses while uploads still work. Restore receiving and check that queued items arrive. Change the other phone to Receive from PC only and check that sending from the app and Share Sheet gives a permissions message. Remove one phone and verify that the other remains paired and keeps its queue.
 
 ## Remaining product work
 

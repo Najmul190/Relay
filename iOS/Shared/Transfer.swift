@@ -11,6 +11,18 @@ struct Failure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+enum TransferPermission: LocalizedError {
+    case sendingDisabled
+    case receivingDisabled
+
+    var errorDescription: String? {
+        switch self {
+        case .sendingDisabled: return "Sending to the PC is disabled for this iPhone. Change its permissions in Paired iPhones on Windows."
+        case .receivingDisabled: return "Receiving from the PC is disabled for this iPhone. Change its permissions in Paired iPhones on Windows."
+        }
+    }
+}
+
 struct Invite: Decodable { let host, pin, ticket: String }
 struct Peer: Codable, Sendable {
     var host: String
@@ -198,7 +210,7 @@ final class Transfer {
     }
 
     private static func confirmPairing(_ peer: Peer) async throws {
-        _ = try await Transfer(peer).call("/queue")
+        try await Transfer(peer).probe()
         try finishPairing(peer)
     }
 
@@ -251,7 +263,13 @@ final class Transfer {
         }
         if status == 409 && method == "PUT" { throw TransferResponse.offsetChanged }
         if status == 404 && path.hasPrefix("/queue/") { throw TransferResponse.deliveryRemoved }
-        if status == 403 { throw Failure("The PC rejected this network. Connect to the same home network.") }
+        if status == 403 {
+            switch String(decoding: data, as: UTF8.self) {
+            case "send-disabled": throw TransferPermission.sendingDisabled
+            case "receive-disabled": throw TransferPermission.receivingDisabled
+            default: throw Failure("The PC rejected this network. Connect to the same home network.")
+            }
+        }
         if status == 422 { throw Failure("The file changed or could not be verified. Choose it again to send a fresh copy.") }
         guard (200...299).contains(status) else {
             throw Failure(status == 401 ? "Pairing expired or revoked. Open Pair iPhone on the PC." : "PC returned HTTP \(status).")

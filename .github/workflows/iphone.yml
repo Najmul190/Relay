@@ -67,7 +67,7 @@ jobs:
           test -n "$device"
           xcodebuild -project Relay.xcodeproj -scheme Relay -destination "id=$device" -parallel-testing-enabled NO -resultBundlePath RelayUI.xcresult CODE_SIGNING_ALLOWED=NO test
           summary="$(xcrun xcresulttool get test-results summary --path RelayUI.xcresult)"
-          echo "$summary" | jq -e '.passedTests >= 6 and .failedTests == 0' >/dev/null
+          echo "$summary" | jq -e '.passedTests >= 7 and .failedTests == 0' >/dev/null
           echo "::notice::$(echo "$summary" | jq -r '"iPhone tests: \(.passedTests) passed, \(.failedTests) failed, \(.skippedTests) skipped"')"
           xcrun xcresulttool export attachments --path RelayUI.xcresult --output-path RelayUI-screenshots
       - uses: actions/upload-artifact@v6

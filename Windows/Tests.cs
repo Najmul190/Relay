@@ -158,6 +158,29 @@ static class Tests
         Check(hub.PendingDeliveries().Length==1);
         var item=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
         Check(item.Sha256==Hub.Digest("abcdef"));
+        hub.SetAccess(originalPhone, PhoneAccess.SendOnly);
+        Check(!File.Exists(originalTrust));
+        var restricted = new Hub(hub.Root, hub.Inbox).Phones().Single();
+        Check(restricted.Access == PhoneAccess.SendOnly && restricted.Id == firstOwner && restricted.Name == "Personal");
+        using (var denied = await client.GetAsync("/queue"))
+            Check(denied.StatusCode == HttpStatusCode.Forbidden && await denied.Content.ReadAsStringAsync() == "receive-disabled");
+        Check((await client.GetAsync("/queue/"+item.Id)).StatusCode==HttpStatusCode.Forbidden);
+        Check((await client.DeleteAsync("/queue/"+item.Id)).StatusCode==HttpStatusCode.Forbidden);
+        Check((await client.GetAsync("/health")).StatusCode==HttpStatusCode.NoContent);
+        Check(await client.GetStringAsync("/upload/"+recovered)=="done");
+        Check(hub.PendingDeliveries().Single().Item.Id == item.Id);
+        bool enqueueBlocked = false;
+        try { hub.Enqueue(file, originalPhone); }
+        catch (InvalidOperationException error) when (error.Message.Contains("only allowed to send")) { enqueueBlocked = true; }
+        Check(enqueueBlocked);
+        var pausedFailure = hub.SendFailures(10).Single(failure => failure.Source == file);
+        bool retryBlocked = false;
+        try { hub.RetryFailure(pausedFailure.Id); }
+        catch (InvalidOperationException error) when (error.Message.Contains("only allowed to send")) { retryBlocked = true; }
+        Check(retryBlocked && hub.PendingDeliveries().Length == 1);
+        hub.DismissFailure(pausedFailure.Id);
+        hub.SetAccess(originalPhone, PhoneAccess.Both);
+        Check(File.ReadAllText(originalTrust) == firstOwner);
         client.DefaultRequestHeaders.Range=new RangeHeaderValue(3,null);
         using (var ranged=await client.GetAsync("/queue/"+item.Id))
         {
@@ -180,6 +203,15 @@ static class Tests
         Check(hub.PendingDeliveries().Single().Phone.Id == firstOwner);
         hub.Enqueue(hub.Inbox, secondPhone);
         var secondId = hub.PendingDeliveries().Single(delivery => delivery.Phone.Id == secondPhone.Id).Item.Id;
+        hub.SetAccess(secondPhone, PhoneAccess.ReceiveOnly);
+        Check(!File.Exists(Path.Combine(hub.Root, "phones", secondPhone.Id + ".txt")));
+        Check((await client.GetFromJsonAsync<Item[]>("/queue"))!.Single().Id == secondId);
+        Check((await client.GetAsync("/upload/"+recovered)).StatusCode==HttpStatusCode.Forbidden);
+        var blockedUpload = Guid.NewGuid();
+        using (var denied = await client.PutAsync("/upload/"+blockedUpload+"?name=blocked.txt&offset=0&size=1", new StringContent("x")))
+            Check(denied.StatusCode == HttpStatusCode.Forbidden && await denied.Content.ReadAsStringAsync() == "send-disabled");
+        Check(!File.Exists(Path.Combine(hub.Root, secondPhone.Id + "." + blockedUpload + ".part")));
+        Check(!File.Exists(Path.Combine(hub.Inbox, "blocked.txt")));
         client.DefaultRequestHeaders.Authorization=new("Bearer",new string('a',64));
         Check((await client.GetFromJsonAsync<Item[]>("/queue"))!.Single().Id == item.Id);
         Check((await client.GetAsync("/queue/"+secondId)).StatusCode==HttpStatusCode.NotFound);
@@ -203,6 +235,9 @@ static class Tests
         using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync("/queue/"+zip.Id)))) Check(archive.Entries.Count==3);
         (await client.DeleteAsync("/queue/"+zip.Id)).EnsureSuccessStatusCode();
         Check(await client.GetStringAsync("/queue")=="[]");
+        hub.SetAccess(secondPhone, PhoneAccess.Both);
+        Check(File.Exists(Path.Combine(hub.Root, "phones", secondPhone.Id + ".txt")));
+        Check(await client.GetStringAsync("/upload/"+blockedUpload)=="0");
         hub.Enqueue(file, secondPhone);
         var cancelled=hub.PendingDeliveries().Single();
         hub.CancelDelivery(cancelled);

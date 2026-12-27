@@ -44,7 +44,7 @@ The script reports presence only because those files are sensitive.
 
 ## Roll back or update
 
-The original Windows pairing remains compatible with older Relay executables. Devices added through the new **Paired iPhones** screen and their queues are available in builds that support multiple iPhones. Removing the original phone revokes it in both versions.
+The original Windows pairing remains compatible with older Relay executables. Devices added through the new **Paired iPhones** screen and their queues are available in builds that support multiple iPhones. Removing the original phone revokes it in both versions. An older build cannot use a pairing while it is restricted to one transfer direction. Its pending items stay in place until you return to a compatible build.
 
 To roll back, quit the new tray, re-enable the original rule if needed, and start
 the original executable. Restore the integration settings from that tray if you

@@ -198,16 +198,18 @@ sealed class TransferWindow : Form
 
     object? Selection => transfers.SelectedItems.Count == 0 ? null : transfers.SelectedItems[0].Tag;
 
-    bool AcceptDrop(IDataObject? data) => !copying && devices.Length > 0 && data?.GetDataPresent(DataFormats.FileDrop) == true;
+    bool HasReceiver => devices.Any(phone => phone.CanReceiveFromPc);
+    bool AcceptDrop(IDataObject? data) => !copying && HasReceiver && data?.GetDataPresent(DataFormats.FileDrop) == true;
 
     void UpdateActions()
     {
         bool paired = devices.Length > 0;
-        send.Enabled = folder.Enabled = paired && !copying;
+        send.Enabled = folder.Enabled = HasReceiver && !copying;
         pair.Text = paired ? "Paired iPhones…" : "Pair iPhone…";
         cancel.Text = Selection is FailedSend ? "Dismiss failure" : "Cancel delivery";
         cancel.Enabled = !copying && (Selection is PendingDelivery or FailedSend);
-        retry.Enabled = !copying && Selection is FailedSend failure && devices.Any(phone => phone.Id == failure.PhoneId);
+        retry.Enabled = !copying && Selection is FailedSend failure &&
+            devices.Any(phone => phone.Id == failure.PhoneId && phone.CanReceiveFromPc);
         clear.Enabled = !copying && hasHistory;
     }
 
@@ -259,7 +261,8 @@ sealed class TransferWindow : Form
                 feedback.Text = "Drop files or folders here to send.";
             transfers.Items.Clear();
             foreach (var delivery in pending)
-                AddRow(delivery.Item.Name, "Waiting", delivery.Phone.Name, delivery.Item.Size, "", delivery);
+                AddRow(delivery.Item.Name, delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
+                    delivery.Phone.Name, delivery.Item.Size, "", delivery);
             var failures = hub.SendFailures(100);
             foreach (var failure in failures)
             {
@@ -340,8 +343,9 @@ sealed class TransferWindow : Form
 
     void ShowFailure(FailedSend failure)
     {
-        string action = devices.Any(phone => phone.Id == failure.PhoneId) ? "Retry reads the source at" :
-            "The original iPhone is no longer paired. Source";
+        var phone = devices.FirstOrDefault(device => device.Id == failure.PhoneId);
+        string action = phone == null ? "The original iPhone is no longer paired. Source" :
+            phone.CanReceiveFromPc ? "Retry reads the source at" : "Receiving is disabled for this iPhone. Source";
         feedback.Text = $"{failure.Reason} {action} {failure.Source}";
     }
 
