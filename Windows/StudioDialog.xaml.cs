@@ -1,14 +1,9 @@
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Interop;
 
 public partial class StudioDialog : Window
 {
     bool confirmed;
-
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     StudioDialog(string title, string body, string? detail, string confirmLabel, string? cancelLabel, bool destructive)
     {
@@ -25,7 +20,7 @@ public partial class StudioDialog : Window
 
         ConfirmButton.Content = confirmLabel;
         if (destructive)
-            ConfirmButton.Style = (Style)FindResource("DialogDestructiveButton");
+            ConfirmButton.Style = (Style)FindResource("DestructiveSolidButton");
 
         if (cancelLabel != null)
         {
@@ -37,11 +32,7 @@ public partial class StudioDialog : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        var hwnd = new WindowInteropHelper(this).Handle;
-        int dark = 1;
-        DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
-        int captionColor = 0x00100F0E;
-        DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
+        RelayHelpers.ApplyDarkTitleBar(this);
     }
 
     void Dialog_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)

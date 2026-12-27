@@ -7,6 +7,8 @@ final class ShareViewController: UIViewController {
     private let progressBar = UIProgressView(progressViewStyle: .default)
     private let closeButton = UIButton(type: .system)
     private var started = false
+    private var activeTask: Task<Void, Never>?
+    private var activeClient: Transfer?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -33,7 +35,7 @@ final class ShareViewController: UIViewController {
         progressBar.trackTintColor = RelayTheme.uiHairline
         progressBar.progress = 0
 
-        closeButton.setTitle("Close", for: .normal)
+        closeButton.setTitle("Cancel", for: .normal)
         closeButton.setTitleColor(RelayTheme.uiPrimaryText, for: .normal)
         closeButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
         closeButton.backgroundColor = RelayTheme.uiElevated
@@ -65,18 +67,27 @@ final class ShareViewController: UIViewController {
         ])
     }
 
-    @objc private func finish() { extensionContext?.completeRequest(returningItems: nil) }
+    @objc private func finish() {
+        activeTask?.cancel()
+        activeTask = nil
+        activeClient?.session.invalidateAndCancel()
+        activeClient = nil
+        extensionContext?.completeRequest(returningItems: nil)
+    }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard !started else { return }
         started = true
-        Task {
+        activeTask = Task {
             do {
-                let client = try Transfer(Peer.load())
+                let client = try await Transfer.connectWithDiscovery()
+                self.activeClient = client
                 let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
                 guard !providers.isEmpty else { throw Failure("Nothing to send.") }
                 for (index, provider) in providers.enumerated() {
+                    try Task.checkCancellation()
+                    let prefix = providers.count > 1 ? "(\(index + 1)/\(providers.count)) " : ""
                     await MainActor.run {
                         self.statusLabel.textColor = RelayTheme.uiSecondaryText
                         self.statusLabel.text = providers.count > 1
@@ -89,7 +100,7 @@ final class ShareViewController: UIViewController {
                     let staged = try await stage(provider, in: dir)
                     try await client.send(staged.url, kind: staged.kind) { value, fraction in
                         Task { @MainActor in
-                            self.statusLabel.text = value
+                            self.statusLabel.text = prefix + value
                             if let fraction {
                                 self.progressBar.setProgress(Float(fraction), animated: true)
                             }
@@ -100,13 +111,17 @@ final class ShareViewController: UIViewController {
                     self.progressBar.setProgress(1.0, animated: true)
                     self.statusLabel.textColor = RelayTheme.uiAccentSignal
                     self.statusLabel.text = "Saved on PC"
+                    self.closeButton.setTitle("Close", for: .normal)
                 }
                 try? await Task.sleep(nanoseconds: 600_000_000)
-                finish()
+                await MainActor.run { self.finish() }
+            } catch is CancellationError {
+                // User dismissed Share Sheet.
             } catch {
                 await MainActor.run {
                     self.statusLabel.textColor = RelayTheme.uiDestructive
                     self.statusLabel.text = error.localizedDescription
+                    self.closeButton.setTitle("Close", for: .normal)
                 }
             }
         }
@@ -122,7 +137,8 @@ final class ShareViewController: UIViewController {
                 return (out, "text")
             }
         }
-        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) && provider.suggestedName == nil {
+        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) &&
+            !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             let value = try await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil)
             if let text = value as? String {
                 let out = dir.appendingPathComponent("Clipboard.txt")
@@ -137,7 +153,8 @@ final class ShareViewController: UIViewController {
             provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
                 do {
                     guard let url else { throw error ?? Failure("Cannot read shared file.") }
-                    let dest = dir.appendingPathComponent(url.lastPathComponent)
+                    let safeName = RelayFilename.sanitizeForWindows(url.lastPathComponent, fallback: "SharedFile")
+                    let dest = dir.appendingPathComponent(safeName)
                     try FileManager.default.copyItem(at: url, to: dest)
                     continuation.resume(returning: (dest, "file"))
                 } catch { continuation.resume(throwing: error) }

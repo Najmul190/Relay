@@ -1,0 +1,37 @@
+name: Build and test Windows
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Windows/**'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths:
+      - 'Windows/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build Release
+        run: dotnet build Windows/Relay.csproj -c Release
+      - name: Run integration tests
+        run: dotnet Windows/bin/Release/net8.0-windows/Relay.dll --test
+      - name: Package Relay-Windows.zip
+        shell: pwsh
+        run: |
+          $out = "Windows/bin/Release/net8.0-windows"
+          Compress-Archive -Path "$out/*" -DestinationPath "Relay-Windows.zip" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "Relay-Windows.zip").Hash
+          Write-Output "Relay-Windows.zip SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Relay-Windows
+          path: Relay-Windows.zip

@@ -23,14 +23,25 @@ struct ReceivedFile: Identifiable, Hashable {
     var isText: Bool {
         ["txt", "md", "json", "log", "csv", "xml"].contains(url.pathExtension.lowercased())
     }
+    var isImage: Bool {
+        PhotosSaver.isImage(url)
+    }
 }
 
 struct Home: View {
+    private static let fileDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
+
     @Environment(\.scenePhase) var phase
     @Environment(\.openURL) private var openURL
     @AppStorage("autoSavePhotos") private var autoSavePhotos = true
     @State private var host = (try? Peer.load().host) ?? ""
     @State private var scanning = false
+    @State private var showingManualPair = false
     @State private var showingSettings = false
     @State private var confirmingClearAll = false
     @State private var viewingFile: ReceivedFile? = nil
@@ -44,6 +55,7 @@ struct Home: View {
     }
     @State private var picker: Picker?
     @State private var busy = false
+    @State private var activeTask: Task<Void, Never>? = nil
     @State private var progressFraction: Double? = nil
     @State private var statusText = ""
     @State private var isError = false
@@ -51,6 +63,7 @@ struct Home: View {
 
     var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     var isPaired: Bool { !host.isEmpty }
+    var totalReceivedBytes: Int64 { files.reduce(0) { $0 + $1.size } }
 
     var filteredFiles: [ReceivedFile] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -58,70 +71,103 @@ struct Home: View {
         return files.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
-    static func inspectText(from url: URL, size: Int64) -> (link: URL?, preview: String?) {
+    static func inspectTextPrefix(from url: URL, size: Int64) -> (link: URL?, preview: String?) {
         let ext = url.pathExtension.lowercased()
-        guard ["txt", "md", "json", "log", "csv", "xml"].contains(ext), size > 0, size <= 256 * 1024 else {
+        guard ["txt", "md", "json", "log", "csv", "xml"].contains(ext), size > 0 else {
             return (nil, nil)
         }
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return (nil, nil) }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return (nil, nil) }
+        defer { try? handle.close() }
+        // Read only the first 4 KB to keep list refreshes instant even for huge log/JSON files.
+        guard let data = try? handle.read(upToCount: 4096), !data.isEmpty else { return (nil, nil) }
+        let raw = String(decoding: data, as: UTF8.self)
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (nil, nil) }
 
-        var link: URL? = nil
-        if trimmed.count <= 2048,
-           trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-           let parsed = URL(string: trimmed),
-           let scheme = parsed.scheme?.lowercased(),
-           (scheme == "http" || scheme == "https"),
-           parsed.host != nil {
-            link = parsed
-        }
+        let link = size <= 4096 ? RelayFilename.extractLink(from: trimmed) : nil
         let firstLine = trimmed.split(whereSeparator: \.isNewline).first.map(String.init) ?? trimmed
         let snippet = firstLine.count > 90 ? String(firstLine.prefix(90)) + "…" : firstLine
         return (link, snippet)
     }
 
     func refresh() {
-        let urls = (try? FileManager.default.contentsOfDirectory(
-            at: docs,
-            includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
-            options: .skipsHiddenFiles
-        )) ?? []
-        files = urls.compactMap { url in
-            let values = try? url.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
-            let size = Int64(values?.fileSize ?? 0)
-            let inspected = Self.inspectText(from: url, size: size)
-            return ReceivedFile(
-                url: url,
-                name: url.lastPathComponent,
-                size: size,
-                date: values?.creationDate ?? .distantPast,
-                linkURL: inspected.link,
-                textPreview: inspected.preview
-            )
-        }.sorted { $0.date > $1.date }
+        let docsURL = docs
+        Task.detached(priority: .userInitiated) {
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: docsURL,
+                includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
+                options: .skipsHiddenFiles
+            )) ?? []
+            let loaded = urls.compactMap { url -> ReceivedFile? in
+                let values = try? url.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+                let size = Int64(values?.fileSize ?? 0)
+                let inspected = Self.inspectTextPrefix(from: url, size: size)
+                return ReceivedFile(
+                    url: url,
+                    name: url.lastPathComponent,
+                    size: size,
+                    date: values?.creationDate ?? .distantPast,
+                    linkURL: inspected.link,
+                    textPreview: inspected.preview
+                )
+            }.sorted { $0.date > $1.date }
+            await MainActor.run {
+                files = loaded
+            }
+        }
     }
 
-    func run(_ action: @escaping () async throws -> String) {
+    private func triggerHaptic(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+        let gen = UINotificationFeedbackGenerator()
+        gen.notificationOccurred(type)
+    }
+
+    @MainActor
+    private func runAsync(_ action: @escaping () async throws -> String) async {
         guard !busy else { return }
         busy = true
+        UIApplication.shared.isIdleTimerDisabled = true
         isError = false
         progressFraction = nil
         statusText = "Connecting…"
-        Task { @MainActor in
+
+        let task = Task { @MainActor in
             defer {
                 busy = false
+                activeTask = nil
                 progressFraction = nil
+                UIApplication.shared.isIdleTimerDisabled = false
                 refresh()
             }
             do {
-                statusText = try await action()
+                let result = try await action()
+                if let latestHost = try? Peer.load().host, !latestHost.isEmpty, latestHost != host {
+                    host = latestHost
+                }
+                statusText = result
+                isError = false
+                if !result.isEmpty { triggerHaptic(.success) }
+            } catch is CancellationError {
+                statusText = "Transfer cancelled."
                 isError = false
             } catch {
                 statusText = error.localizedDescription
                 isError = true
+                triggerHaptic(.error)
             }
         }
+        activeTask = task
+        await task.value
+    }
+
+    func run(_ action: @escaping () async throws -> String) {
+        Task { @MainActor in
+            await runAsync(action)
+        }
+    }
+
+    func cancelActiveTransfer() {
+        activeTask?.cancel()
     }
 
     func updateProgress(_ label: String, _ fraction: Double?) {
@@ -135,13 +181,17 @@ struct Home: View {
         picker = nil
         guard !urls.isEmpty else { return }
         run {
-            let client = try Transfer(Peer.load())
+            let client = try await Transfer.connectWithDiscovery()
             for (index, url) in urls.enumerated() {
+                try Task.checkCancellation()
+                let prefix = urls.count > 1 ? "(\(index + 1)/\(urls.count)) " : ""
                 updateProgress("Preparing file \(index + 1) of \(urls.count)…", nil)
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw Failure("Select a file. For folders, use Compress in Files first.")
                 }
-                try await client.send(url, progress: updateProgress)
+                try await client.send(url) { label, frac in
+                    updateProgress(prefix + label, frac)
+                }
             }
             return urls.count == 1 ? "Sent \(urls[0].lastPathComponent) to PC." : "Sent \(urls.count) files to PC."
         }
@@ -151,38 +201,41 @@ struct Home: View {
         picker = nil
         guard !providers.isEmpty else { return }
         run {
-            let client = try Transfer(Peer.load())
+            let client = try await Transfer.connectWithDiscovery()
             for (index, provider) in providers.enumerated() {
+                try Task.checkCancellation()
+                let prefix = providers.count > 1 ? "(\(index + 1)/\(providers.count)) " : ""
                 updateProgress("Importing \(index + 1) of \(providers.count) from Photos…", nil)
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: dir) }
                 let file = try await stageMedia(provider, in: dir)
-                try await client.send(file, progress: updateProgress)
+                try await client.send(file) { label, frac in
+                    updateProgress(prefix + label, frac)
+                }
             }
             return providers.count == 1 ? "Sent 1 item to PC." : "Sent \(providers.count) items to PC."
         }
     }
 
-    func sendTextContent(_ text: String, prefix: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+    func sendTextContent(_ text: String, prefix: String, trim: Bool) {
+        let content = trim ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             statusText = "Type text or copy something first."
             isError = true
             return
         }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let isUrl = trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil &&
-            URL(string: trimmed).flatMap({ $0.scheme?.lowercased() }).map({ $0 == "http" || $0 == "https" }) == true
-        let fileName = prefix == "Clipboard" ? "Clipboard.txt" : "\(isUrl ? "Link" : prefix)-\(formatter.string(from: Date())).txt"
+        let isUrl = RelayFilename.extractLink(from: content) != nil
+        let fileName = prefix == "Clipboard"
+            ? "Clipboard.txt"
+            : "\(isUrl ? "Link" : prefix)-\(Self.fileDateFormatter.string(from: Date())).txt"
         run {
-            let client = try Transfer(Peer.load())
+            let client = try await Transfer.connectWithDiscovery()
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: dir) }
             let file = dir.appendingPathComponent(fileName)
-            try trimmed.write(to: file, atomically: true, encoding: .utf8)
+            try content.write(to: file, atomically: true, encoding: .utf8)
             try await client.send(file, kind: "text", progress: updateProgress)
             return "Sent message to PC."
         }
@@ -191,25 +244,47 @@ struct Home: View {
     func sendNote() {
         let text = draftNote
         draftNote = ""
-        sendTextContent(text, prefix: "Note")
+        let isUrl = RelayFilename.extractLink(from: text) != nil
+        sendTextContent(text, prefix: "Note", trim: isUrl)
     }
 
     func sendClipboard() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else {
-            statusText = "Copy text or a link first."
-            isError = true
+        let pb = UIPasteboard.general
+        if pb.hasImages, let image = pb.image, let pngData = image.pngData() {
+            let fileName = "Screenshot-\(Self.fileDateFormatter.string(from: Date())).png"
+            run {
+                let client = try await Transfer.connectWithDiscovery()
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: dir) }
+                let file = dir.appendingPathComponent(fileName)
+                try pngData.write(to: file, options: [.atomic])
+                try await client.send(file, kind: "file", progress: updateProgress)
+                return "Sent clipboard image to PC."
+            }
             return
         }
-        sendTextContent(text, prefix: "Clipboard")
+        if pb.hasURLs, let url = pb.url {
+            sendTextContent(url.absoluteString, prefix: "Clipboard", trim: true)
+            return
+        }
+        if let text = pb.string, !text.isEmpty {
+            sendTextContent(text, prefix: "Clipboard", trim: false)
+            return
+        }
+        statusText = "Copy an image, link, or text first."
+        isError = true
     }
 
-    func collect(silentIfEmpty: Bool = false) {
-        guard picker == nil && !scanning && !busy else { return }
+    @MainActor
+    func collectAsync(silentIfEmpty: Bool = false) async {
+        guard picker == nil && !scanning && !showingManualPair && !busy else { return }
         refresh()
         guard isPaired else { return }
         let shouldAutoSave = autoSavePhotos
-        run {
-            let result = try await Transfer(Peer.load()).collect(progress: updateProgress)
+        await runAsync {
+            let client = try await Transfer.connectWithDiscovery()
+            let result = try await client.collect(progress: updateProgress)
             let fileCount = result.files.count
             let msgCount = result.messages.count
             if fileCount == 0 && msgCount == 0 {
@@ -245,6 +320,12 @@ struct Home: View {
         }
     }
 
+    func collect(silentIfEmpty: Bool = false) {
+        Task { @MainActor in
+            await collectAsync(silentIfEmpty: silentIfEmpty)
+        }
+    }
+
     func deleteFile(_ file: ReceivedFile) {
         do {
             try FileManager.default.removeItem(at: file.url)
@@ -267,6 +348,16 @@ struct Home: View {
         if removed > 0 {
             statusText = "Removed \(removed) received files."
             isError = false
+        }
+    }
+
+    private func completePairing(with json: String) {
+        let deviceName = UIDevice.current.name
+        run {
+            try await Transfer.pair(json, deviceName: deviceName)
+            let loadedHost = try Peer.load().host
+            await MainActor.run { host = loadedHost }
+            return "Paired with \(loadedHost)."
         }
     }
 
@@ -298,7 +389,7 @@ struct Home: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 if isPaired && !busy {
-                    collect()
+                    await collectAsync()
                 }
             }
         }
@@ -306,10 +397,27 @@ struct Home: View {
             refresh()
             if isPaired { collect(silentIfEmpty: true) }
         }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .onChange(of: phase) { _, state in
             if state == .active {
                 refresh()
                 if isPaired { collect(silentIfEmpty: true) }
+            }
+        }
+        // Live foreground SSE watcher: instantly collects items queued on Windows while app is open.
+        .task(id: "\(isPaired)-\(host)-\(phase == .active)") {
+            guard isPaired, phase == .active else { return }
+            while !Task.isCancelled {
+                if let peer = try? Peer.load(), let client = try? Transfer(peer) {
+                    await client.watchEvents {
+                        Task { @MainActor in
+                            if !busy { collect(silentIfEmpty: true) }
+                        }
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
         .confirmationDialog(
@@ -344,13 +452,19 @@ struct Home: View {
             ScannerSheet(
                 onFound: { json in
                     scanning = false
-                    run {
-                        try await Transfer.pair(json)
-                        host = try Peer.load().host
-                        return "Paired with \(host)."
-                    }
+                    completePairing(with: json)
                 },
                 onCancel: { scanning = false }
+            )
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showingManualPair) {
+            ManualPairSheet(
+                onSubmit: { json in
+                    showingManualPair = false
+                    completePairing(with: json)
+                },
+                onCancel: { showingManualPair = false }
             )
             .preferredColorScheme(.dark)
         }
@@ -358,13 +472,15 @@ struct Home: View {
             SettingsSheet(
                 host: $host,
                 autoSavePhotos: $autoSavePhotos,
+                receivedCount: files.count,
+                receivedBytes: totalReceivedBytes,
                 onSaved: {
                     showingSettings = false
                     collect()
                 },
                 onRemoved: {
                     showingSettings = false
-                    statusText = "Choose Forget iPhone on Windows before pairing again."
+                    statusText = "Choose Forget device on Windows before pairing again."
                     isError = false
                 }
             )
@@ -448,7 +564,23 @@ struct Home: View {
 
                 Spacer(minLength: 4)
 
-                if !busy {
+                if busy {
+                    Button {
+                        cancelActiveTransfer()
+                    } label: {
+                        Text("Cancel")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(RelayTheme.secondaryText)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(RelayTheme.elevated)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(RelayTheme.hairline, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                } else {
                     Button {
                         statusText = ""
                         isError = false
@@ -477,7 +609,7 @@ struct Home: View {
     }
 
     private var pairingCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Pair with your PC")
                     .font(.headline)
@@ -506,8 +638,7 @@ struct Home: View {
                 if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
                     scanning = true
                 } else {
-                    statusText = "Camera scanning requires an iPhone with A12 or newer and camera access."
-                    isError = true
+                    showingManualPair = true
                 }
             } label: {
                 HStack(spacing: 8) {
@@ -519,6 +650,22 @@ struct Home: View {
                 .frame(maxWidth: .infinity, minHeight: 50)
                 .background(RelayTheme.accent)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .disabled(busy)
+
+            Button {
+                showingManualPair = true
+            } label: {
+                Text("Enter pairing code manually")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(RelayTheme.primaryText)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(RelayTheme.elevated)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
             }
             .disabled(busy)
         }
@@ -855,7 +1002,7 @@ struct Home: View {
                     Text("No files received yet")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(RelayTheme.primaryText)
-                    Text("Queue files or notes in Relay on your PC, then pull down or tap Check now.")
+                    Text("Queue files or notes in Relay on your PC — they will arrive automatically while Relay is open, or pull down to refresh.")
                         .font(.footnote)
                         .foregroundStyle(RelayTheme.mutedText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -914,10 +1061,14 @@ struct Home: View {
                     viewingFile = file
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: file.linkURL != nil ? "link" : iconName(for: file.url))
-                            .font(.system(size: 16))
-                            .foregroundStyle(file.linkURL != nil ? RelayTheme.accentSignal : RelayTheme.secondaryText)
-                            .frame(width: 24)
+                        if file.isImage {
+                            ThumbnailView(url: file.url)
+                        } else {
+                            Image(systemName: file.linkURL != nil ? "link" : iconName(for: file.url))
+                                .font(.system(size: 16))
+                                .foregroundStyle(file.linkURL != nil ? RelayTheme.accentSignal : RelayTheme.secondaryText)
+                                .frame(width: 24)
+                        }
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text(file.name)
@@ -1006,7 +1157,7 @@ struct Home: View {
                         }
                     }
 
-                    if file.isText {
+                    if file.isText && file.size <= 512 * 1024 {
                         Button {
                             do {
                                 UIPasteboard.general.string = try String(contentsOf: file.url, encoding: .utf8)
@@ -1054,10 +1205,85 @@ struct Home: View {
     }
 }
 
+struct ManualPairSheet: View {
+    let onSubmit: (String) -> Void
+    let onCancel: () -> Void
+    @State private var code = ""
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                RelayTheme.canvas.ignoresSafeArea()
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("On Windows, click Copy pairing code beneath the QR code, then paste it below.")
+                        .font(.subheadline)
+                        .foregroundStyle(RelayTheme.secondaryText)
+
+                    TextEditor(text: $code)
+                        .font(.footnote.monospaced())
+                        .scrollContentBackground(.hidden)
+                        .foregroundStyle(RelayTheme.primaryText)
+                        .frame(height: 150)
+                        .padding(10)
+                        .background(RelayTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                    HStack(spacing: 10) {
+                        Button {
+                            if let pasted = UIPasteboard.general.string {
+                                code = pasted
+                            }
+                        } label: {
+                            Text("Paste")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RelayTheme.primaryText)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(RelayTheme.elevated)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        Button {
+                            onSubmit(code)
+                        } label: {
+                            Text("Pair")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? RelayTheme.elevated : RelayTheme.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Spacer()
+                }
+                .padding(18)
+            }
+            .navigationTitle("Manual pairing")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel", action: onCancel)
+                        .foregroundStyle(RelayTheme.secondaryText)
+                }
+            }
+        }
+    }
+}
+
 struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var host: String
     @Binding var autoSavePhotos: Bool
+    let receivedCount: Int
+    let receivedBytes: Int64
     let onSaved: () -> Void
     let onRemoved: () -> Void
 
@@ -1065,10 +1291,11 @@ struct SettingsSheet: View {
     @State private var statusMessage: String = ""
     @State private var statusIsError: Bool = false
     @State private var testing = false
+    @State private var discovering = false
     @State private var confirmingRemove = false
 
     func testConnection() {
-        guard !testing else { return }
+        guard !testing && !discovering else { return }
         testing = true
         statusMessage = ""
         statusIsError = false
@@ -1082,6 +1309,30 @@ struct SettingsSheet: View {
                 try await client.ping()
                 statusMessage = "Connected to \(candidate):48731."
                 statusIsError = false
+            } catch {
+                statusMessage = error.localizedDescription
+                statusIsError = true
+            }
+        }
+    }
+
+    func findAutomatically() {
+        guard !testing && !discovering else { return }
+        discovering = true
+        statusMessage = "Searching local network via Bonjour…"
+        statusIsError = false
+        Task { @MainActor in
+            defer { discovering = false }
+            do {
+                let peer = try Peer.load()
+                if let discovered = await BonjourDiscovery.findHost(matchingPin: peer.pin, timeout: 4.0) {
+                    draftHost = discovered
+                    statusMessage = "Found paired PC at \(discovered). Tap Save and check connection."
+                    statusIsError = false
+                } else {
+                    statusMessage = "Couldn’t find the paired PC via Bonjour. Ensure Relay is running on the same Wi-Fi."
+                    statusIsError = true
+                }
             } catch {
                 statusMessage = error.localizedDescription
                 statusIsError = true
@@ -1136,7 +1387,9 @@ struct SettingsSheet: View {
                                 .foregroundStyle(RelayTheme.primaryText)
 
                             TextField("192.168.1.10", text: $draftHost)
-                                .keyboardType(.decimalPad)
+                                .keyboardType(.numbersAndPunctuation)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
                                 .font(.body.monospaced())
                                 .foregroundStyle(RelayTheme.primaryText)
                                 .padding(12)
@@ -1147,7 +1400,7 @@ struct SettingsSheet: View {
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
 
-                            Text("Update this if your PC gets a new local IP address. Its saved certificate must still match.")
+                            Text("Relay automatically rediscovers your PC over Bonjour if its IP changes, or you can update it manually here.")
                                 .font(.footnote)
                                 .foregroundStyle(RelayTheme.mutedText)
 
@@ -1171,31 +1424,73 @@ struct SettingsSheet: View {
                                     .background(RelayTheme.accent)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
                             }
-                            .disabled(testing)
+                            .disabled(testing || discovering)
 
-                            Button {
-                                testConnection()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    if testing {
-                                        ProgressView()
-                                            .tint(RelayTheme.accentSignal)
-                                            .scaleEffect(0.85)
+                            HStack(spacing: 10) {
+                                Button {
+                                    testConnection()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if testing {
+                                            ProgressView()
+                                                .tint(RelayTheme.accentSignal)
+                                                .scaleEffect(0.8)
+                                        }
+                                        Text(testing ? "Testing…" : "Test")
                                     }
-                                    Text(testing ? "Testing…" : "Test connection")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(RelayTheme.primaryText)
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .background(RelayTheme.elevated)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
                                 }
+                                .disabled(testing || discovering)
+
+                                Button {
+                                    findAutomatically()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if discovering {
+                                            ProgressView()
+                                                .tint(RelayTheme.accentSignal)
+                                                .scaleEffect(0.8)
+                                        }
+                                        Text(discovering ? "Finding…" : "Find PC")
+                                    }
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(RelayTheme.primaryText)
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .background(RelayTheme.elevated)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .disabled(testing || discovering)
+                            }
+                        }
+                        .padding(16)
+                        .background(RelayTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(RelayTheme.hairline, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Storage")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(RelayTheme.primaryText)
-                                .frame(maxWidth: .infinity, minHeight: 46)
-                                .background(RelayTheme.elevated)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(RelayTheme.controlBorder, lineWidth: 1)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                            }
-                            .disabled(testing)
+                            Text("\(receivedCount) received \(receivedCount == 1 ? "file" : "files") · \(ByteCountFormatter.string(fromByteCount: receivedBytes, countStyle: .file)) stored in Relay.")
+                                .font(.footnote)
+                                .foregroundStyle(RelayTheme.mutedText)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
                         .background(RelayTheme.surface)
                         .overlay(
@@ -1208,7 +1503,7 @@ struct SettingsSheet: View {
                             Text("Paired PC")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(RelayTheme.primaryText)
-                            Text("Removing this PC clears its saved key from your iPhone. Also choose Forget iPhone on Windows before pairing again.")
+                            Text("Removing this PC clears its saved key from your iPhone. Also forget this device on Windows before pairing again.")
                                 .font(.footnote)
                                 .foregroundStyle(RelayTheme.mutedText)
                             Button {
@@ -1253,7 +1548,7 @@ struct SettingsSheet: View {
             ) {
                 Button("Remove PC", role: .destructive) {
                     do {
-                        try FileManager.default.removeItem(at: Peer.storage())
+                        try Peer.remove()
                         host = ""
                         onRemoved()
                     } catch {

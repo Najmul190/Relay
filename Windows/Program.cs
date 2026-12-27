@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Pipes;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -12,7 +15,12 @@ static class WindowsIntegration
 {
     public static void Enable()
     {
-        var exe = "\"" + Environment.ProcessPath + "\"";
+        var processPath = Environment.ProcessPath
+            ?? throw new InvalidOperationException("Relay could not identify its executable.");
+        if (!string.Equals(Path.GetFileName(processPath), "Relay.exe", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Launch Relay.exe directly to enable startup and Explorer integration.");
+
+        var exe = "\"" + processPath + "\"";
         using var startup = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
         startup.SetValue("Relay", exe + " --background");
         using var folder = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Directory\shell\Send to iPhone via Relay\command");
@@ -36,6 +44,7 @@ sealed class ReceiverController : IDisposable
     readonly Action<Exception> report;
     readonly object gate = new();
     Receiver? current;
+    MdnsAdvertiser? mdns;
 
     public event Action? StateChanged;
     public bool IsRunning { get { lock (gate) return current != null; } }
@@ -53,29 +62,52 @@ sealed class ReceiverController : IDisposable
         {
             if (current != null) return;
             current = new Receiver(hub, false, report);
+            try
+            {
+                var pin = hub.Certificate.GetCertHashString(HashAlgorithmName.SHA256);
+                mdns = new MdnsAdvertiser(pin, Hub.Port);
+            }
+            catch { }
         }
         StateChanged?.Invoke();
     }
 
-    public void Stop()
+    public async Task StopAsync()
     {
         Receiver? old;
+        MdnsAdvertiser? oldMdns;
         lock (gate)
         {
             old = current;
             current = null;
+            oldMdns = mdns;
+            mdns = null;
         }
-        old?.Dispose();
+        oldMdns?.Dispose();
+        if (old != null) await old.DisposeAsync().ConfigureAwait(false);
         StateChanged?.Invoke();
     }
 
-    public void Restart()
+    public async Task RestartAsync()
     {
-        Stop();
+        await StopAsync().ConfigureAwait(false);
         Start();
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Receiver? old;
+        MdnsAdvertiser? oldMdns;
+        lock (gate)
+        {
+            old = current;
+            current = null;
+            oldMdns = mdns;
+            mdns = null;
+        }
+        oldMdns?.Dispose();
+        old?.Dispose();
+    }
 }
 
 sealed class DarkTrayColorTable : ProfessionalColorTable
@@ -96,6 +128,7 @@ sealed class DarkTrayColorTable : ProfessionalColorTable
 static class Program
 {
     const string WakeEventName = @"Local\RelayDesktopWake";
+    const string IpcPipeName = "RelayDesktopIPC";
 
     [STAThread]
     static void Main(string[] args)
@@ -104,6 +137,19 @@ static class Program
         ApplicationConfiguration.Initialize();
         try { Start(args); }
         catch (Exception e) { System.Windows.Forms.MessageBox.Show(e.Message, "Relay"); }
+    }
+
+    static bool TrySendPathsViaIpc(string[] paths)
+    {
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", IpcPipeName, PipeDirection.Out);
+            pipe.Connect(1500);
+            using var writer = new StreamWriter(pipe, Encoding.UTF8) { AutoFlush = true };
+            foreach (var p in paths) writer.WriteLine(p);
+            return true;
+        }
+        catch { return false; }
     }
 
     static void Start(string[] args)
@@ -117,13 +163,31 @@ static class Program
             return;
         }
 
-        var settings = AppSettings.Load(root);
-        var hub = new Hub(root, settings.ResolveInbox());
+        // Handle Explorer "Send to iPhone via Relay" or CLI file arguments.
         if (args.Length > 0 && args[0] != "--background")
         {
-            foreach (var file in args) hub.Enqueue(file);
+            var paths = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            if (paths.Length == 0)
+                throw new InvalidOperationException($"Unknown option: {args[0]}");
+
+            if (TrySendPathsViaIpc(paths))
+                return;
+
+            // Relay isn't currently running: enqueue directly using a cross-process mutex.
+            using var cliMutex = new Mutex(false, @"Local\RelayDesktopQueue");
+            cliMutex.WaitOne(TimeSpan.FromSeconds(10));
+            try
+            {
+                var cliSettings = AppSettings.Load(root);
+                var cliHub = new Hub(root, cliSettings.ResolveInbox());
+                foreach (var path in paths) cliHub.Enqueue(path);
+            }
+            finally { try { cliMutex.ReleaseMutex(); } catch { } }
             return;
         }
+
+        var settings = AppSettings.Load(root);
+        var hub = new Hub(root, settings.ResolveInbox());
 
         using var mutex = new Mutex(true, @"Local\RelayDesktop", out var first);
         if (!first)
@@ -171,6 +235,26 @@ static class Program
             Text = "Relay",
             Visible = true
         };
+
+        void UpdateTrayTooltip()
+        {
+            try
+            {
+                var devices = hub.ListDevices();
+                var text = !receiverController.IsRunning
+                    ? "Relay · Paused"
+                    : devices.Length == 0
+                        ? "Relay · Ready to pair"
+                        : $"Relay · {devices.Length} paired · {hub.Pending()} pending";
+                tray.Text = text.Length <= 63 ? text : text[..63];
+            }
+            catch { }
+        }
+        UpdateTrayTooltip();
+
+        hub.StateChanged += () => wpfApp.Dispatcher.BeginInvoke(UpdateTrayTooltip);
+        receiverController.StateChanged += () => wpfApp.Dispatcher.BeginInvoke(UpdateTrayTooltip);
+
         var menu = new ContextMenuStrip
         {
             Renderer = new ToolStripProfessionalRenderer(new DarkTrayColorTable()),
@@ -183,22 +267,21 @@ static class Program
         hub.MessageReceived += msg => wpfApp.Dispatcher.BeginInvoke(() =>
         {
             if (settings.AutoCopyReceivedText)
-            {
-                try { System.Windows.Clipboard.SetText(msg.Text); } catch { }
-            }
+                RelayHelpers.TrySetClipboardText(msg.Text, out _);
             MessageDialog.ShowMessage(hub, msg);
         });
 
         hub.Received += name => wpfApp.Dispatcher.BeginInvoke(() =>
         {
             var fullPath = Path.Combine(hub.Inbox, name);
-            if (settings.AutoCopyReceivedText && window == null &&
+            bool copied = false;
+            if (settings.AutoCopyReceivedText &&
                 name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && File.Exists(fullPath))
             {
                 try
                 {
                     if (new FileInfo(fullPath).Length <= 1024 * 1024)
-                        System.Windows.Clipboard.SetText(File.ReadAllText(fullPath));
+                        copied = RelayHelpers.TrySetClipboardText(File.ReadAllText(fullPath), out _);
                 }
                 catch { }
             }
@@ -209,7 +292,8 @@ static class Program
             }
             if (settings.NotificationsEnabled)
             {
-                tray.ShowBalloonTip(2500, "Saved to Relay", name, ToolTipIcon.Info);
+                var subtitle = copied ? $"{name} (copied to clipboard)" : name;
+                tray.ShowBalloonTip(2500, "Saved to Relay", subtitle, ToolTipIcon.Info);
             }
         });
         tray.BalloonTipClicked += (_, _) => Process.Start(new ProcessStartInfo(hub.Inbox) { UseShellExecute = true });
@@ -218,17 +302,26 @@ static class Program
         status.Enabled = false;
         status.ForeColor = Color.FromArgb(161, 168, 165);
         var pauseItem = new ToolStripMenuItem("Pause receiver");
-        pauseItem.Click += (_, _) =>
+        pauseItem.Click += async (_, _) =>
         {
-            if (receiverController.IsRunning) receiverController.Stop();
-            else receiverController.Start();
+            try
+            {
+                if (receiverController.IsRunning) await receiverController.StopAsync();
+                else receiverController.Start();
+            }
+            catch (Exception ex) { StudioDialog.Info("Relay", ex.Message); }
         };
 
         menu.Opening += (_, _) =>
         {
+            var count = hub.ListDevices().Length;
             status.Text = !receiverController.IsRunning
                 ? "Receiver paused"
-                : hub.Paired ? $"iPhone paired · {hub.Pending()} pending" : "Ready to pair";
+                : count == 0
+                    ? "Ready to pair"
+                    : count == 1
+                        ? $"iPhone paired · {hub.Pending()} pending"
+                        : $"{count} devices paired · {hub.Pending()} pending";
             pauseItem.Text = receiverController.IsRunning ? "Pause receiver" : "Resume receiver";
         };
         menu.Items.Add(new ToolStripSeparator());
@@ -292,12 +385,51 @@ static class Program
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
         tray.DoubleClick += (_, _) => OpenWindow();
 
-        var stopWake = new CancellationTokenSource();
+        var stopCts = new CancellationTokenSource();
         new Thread(() =>
         {
-            var handles = new WaitHandle[] { wakeSignal, stopWake.Token.WaitHandle };
+            var handles = new WaitHandle[] { wakeSignal, stopCts.Token.WaitHandle };
             while (WaitHandle.WaitAny(handles) == 0) OpenWindow();
         }) { IsBackground = true, Name = "Relay wake listener" }.Start();
+
+        // Named pipe server so Explorer right-click sends enqueue cleanly in the running instance.
+        Task.Run(async () =>
+        {
+            while (!stopCts.Token.IsCancellationRequested)
+            {
+                try
+                {
+                    await using var pipe = new NamedPipeServerStream(IpcPipeName, PipeDirection.In, 4, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    await pipe.WaitForConnectionAsync(stopCts.Token);
+                    using var reader = new StreamReader(pipe, Encoding.UTF8);
+                    var incoming = new List<string>();
+                    while (await reader.ReadLineAsync(stopCts.Token) is { } line)
+                    {
+                        if (!string.IsNullOrWhiteSpace(line)) incoming.Add(line);
+                    }
+                    if (incoming.Count > 0)
+                    {
+                        try
+                        {
+                            foreach (var p in incoming) hub.Enqueue(p);
+                            if (settings.NotificationsEnabled)
+                            {
+                                var msg = incoming.Count == 1
+                                    ? $"Queued {Path.GetFileName(incoming[0])} for iPhone."
+                                    : $"Queued {incoming.Count} items for iPhone.";
+                                _ = wpfApp.Dispatcher.BeginInvoke(() => tray.ShowBalloonTip(2000, "Relay", msg, ToolTipIcon.Info));
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            _ = wpfApp.Dispatcher.BeginInvoke(() => StudioDialog.Info("Relay", ex.Message));
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { break; }
+                catch { await Task.Delay(250, stopCts.Token); }
+            }
+        });
 
         if (args.Length == 0)
         {
@@ -309,7 +441,7 @@ static class Program
         }
 
         wpfApp.Run();
-        stopWake.Cancel();
+        stopCts.Cancel();
         tray.Visible = false;
     }
 

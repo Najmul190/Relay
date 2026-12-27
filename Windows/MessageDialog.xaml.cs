@@ -1,9 +1,7 @@
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Interop;
 
 public partial class MessageDialog : Window
 {
@@ -12,9 +10,6 @@ public partial class MessageDialog : Window
     string? savedPath;
     string? linkUrl;
 
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
     internal MessageDialog(Hub hub, ReceivedMessage message)
     {
         this.hub = hub;
@@ -22,15 +17,15 @@ public partial class MessageDialog : Window
         savedPath = !string.IsNullOrEmpty(message.SavedPath) && File.Exists(message.SavedPath) ? message.SavedPath : null;
 
         InitializeComponent();
+        var senderName = string.IsNullOrWhiteSpace(message.FromDevice) ? "iPhone" : message.FromDevice;
+        SenderTitle.Text = senderName;
+        Title = $"Message from {senderName} · Relay";
         MessageTextBox.Text = message.Text;
         SubtitleText.Text = $"sent a message · {message.ReceivedUtc.ToLocalTime():t}";
 
-        var trimmed = message.Text.Trim();
-        if (trimmed.Length is > 0 and <= 2048 && !trimmed.Any(char.IsWhiteSpace) &&
-            Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
-            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        linkUrl = RelayHelpers.ExtractSingleHttpUrl(message.Text);
+        if (linkUrl != null)
         {
-            linkUrl = uri.AbsoluteUri;
             OpenLinkButton.ToolTip = linkUrl;
             OpenLinkButton.Visibility = Visibility.Visible;
         }
@@ -41,11 +36,7 @@ public partial class MessageDialog : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        var hwnd = new WindowInteropHelper(this).Handle;
-        int dark = 1;
-        DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
-        int captionColor = 0x00100F0E;
-        DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
+        RelayHelpers.ApplyDarkTitleBar(this);
     }
 
     void UpdateSaveButtons()
@@ -57,16 +48,15 @@ public partial class MessageDialog : Window
 
     void Copy_Click(object sender, RoutedEventArgs e)
     {
-        try
+        if (RelayHelpers.TrySetClipboardText(message.Text, out var error))
         {
-            System.Windows.Clipboard.SetText(message.Text);
             CopyButton.Content = "Copied";
             FeedbackText.Text = "Copied message to clipboard.";
             FeedbackText.Visibility = Visibility.Visible;
         }
-        catch (Exception ex)
+        else
         {
-            FeedbackText.Text = ex.Message;
+            FeedbackText.Text = error ?? "Could not copy message.";
             FeedbackText.Visibility = Visibility.Visible;
         }
     }

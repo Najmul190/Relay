@@ -1,6 +1,7 @@
 import SwiftUI
 import QuickLook
 import Photos
+import ImageIO
 
 enum PhotosSaver {
     private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tiff"]
@@ -47,8 +48,16 @@ enum PhotosSaver {
 }
 
 enum MessageStore {
+    private static let fileDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
+
     private static func fileURL() throws -> URL {
         let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        RelayFilename.excludeFromBackup(dir)
         return dir.appendingPathComponent("messages.json")
     }
 
@@ -65,13 +74,12 @@ enum MessageStore {
         guard let url = try? fileURL(),
               let data = try? JSONEncoder().encode(Array(messages.prefix(30))) else { return }
         try? data.write(to: url, options: [.atomic])
+        RelayFilename.excludeFromBackup(url)
     }
 
     static func saveAsTextFile(_ message: ReceivedMessage) throws -> URL {
         let docs = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let baseName = "Message-\(formatter.string(from: message.receivedAt)).txt"
+        let baseName = "Message-\(fileDateFormatter.string(from: message.receivedAt)).txt"
         var dest = docs.appendingPathComponent(baseName)
         if FileManager.default.fileExists(atPath: dest.path) {
             dest = docs.appendingPathComponent(String(message.id.prefix(8)) + "-" + baseName)
@@ -81,14 +89,49 @@ enum MessageStore {
     }
 
     static func extractLink(from text: String) -> URL? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 2048,
-              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              let parsed = URL(string: trimmed),
-              let scheme = parsed.scheme?.lowercased(),
-              (scheme == "http" || scheme == "https"),
-              parsed.host != nil else { return nil }
-        return parsed
+        RelayFilename.extractLink(from: text)
+    }
+}
+
+// Fast ImageIO downsampled thumbnail view so large photos never decode full-res bitmaps in lists.
+struct ThumbnailView: View {
+    let url: URL
+    @State private var image: UIImage? = nil
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 16))
+                    .foregroundStyle(RelayTheme.secondaryText)
+            }
+        }
+        .frame(width: 40, height: 40)
+        .background(RelayTheme.canvas)
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(RelayTheme.hairline, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .task(id: url) {
+            image = await Task.detached(priority: .utility) {
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 120
+                ]
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else {
+                    return nil
+                }
+                return UIImage(cgImage: cgImage)
+            }.value
+        }
     }
 }
 
@@ -231,10 +274,13 @@ struct MessageSheet: View {
 }
 
 struct TextViewerSheet: View {
+    private static let maxPreviewBytes = 512 * 1024
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     let file: ReceivedFile
     @State private var content: String = ""
+    @State private var truncated = false
+    @State private var loading = true
     @State private var copied = false
 
     var body: some View {
@@ -242,13 +288,29 @@ struct TextViewerSheet: View {
             ZStack {
                 RelayTheme.canvas.ignoresSafeArea()
                 VStack(spacing: 0) {
-                    ScrollView {
-                        Text(content.isEmpty ? "Empty file." : content)
-                            .font(.body)
-                            .foregroundStyle(content.isEmpty ? RelayTheme.mutedText : RelayTheme.primaryText)
-                            .textSelection(.enabled)
+                    if truncated {
+                        Text("Showing the first 512 KB. Use Share to open the full file.")
+                            .font(.caption)
+                            .foregroundStyle(RelayTheme.secondaryText)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(18)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8)
+                            .background(RelayTheme.surface)
+                    }
+
+                    ScrollView {
+                        if loading {
+                            ProgressView()
+                                .tint(RelayTheme.accentSignal)
+                                .frame(maxWidth: .infinity, minHeight: 160)
+                        } else {
+                            Text(content.isEmpty ? "Empty file." : content)
+                                .font(.body)
+                                .foregroundStyle(content.isEmpty ? RelayTheme.mutedText : RelayTheme.primaryText)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(18)
+                        }
                     }
 
                     Rectangle()
@@ -278,7 +340,7 @@ struct TextViewerSheet: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                Text(copied ? "Copied" : "Copy all")
+                                Text(copied ? "Copied" : truncated ? "Copy preview" : "Copy all")
                             }
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(RelayTheme.primaryText)
@@ -290,6 +352,7 @@ struct TextViewerSheet: View {
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
+                        .disabled(loading)
 
                         ShareLink(item: file.url) {
                             Image(systemName: "square.and.arrow.up")
@@ -317,8 +380,22 @@ struct TextViewerSheet: View {
                         .foregroundStyle(RelayTheme.primaryText)
                 }
             }
-            .onAppear {
-                content = (try? String(contentsOf: file.url, encoding: .utf8)) ?? "Could not read file as UTF-8 text."
+            .task(id: file.url) {
+                let url = file.url
+                let size = file.size
+                let result = await Task.detached(priority: .userInitiated) { () -> (String, Bool) in
+                    let isTrunc = size > Int64(Self.maxPreviewBytes)
+                    guard let handle = try? FileHandle(forReadingFrom: url) else {
+                        return ("Could not open file.", false)
+                    }
+                    defer { try? handle.close() }
+                    let data = (try? handle.read(upToCount: Self.maxPreviewBytes)) ?? Data()
+                    let text = String(decoding: data, as: UTF8.self)
+                    return (text, isTrunc)
+                }.value
+                content = result.0
+                truncated = result.1
+                loading = false
             }
         }
     }

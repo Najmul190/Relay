@@ -59,9 +59,10 @@ func stageMedia(_ provider: NSItemProvider, in folder: URL) async throws -> URL 
                 if let suggestion = provider.suggestedName, !suggestion.isEmpty,
                    !suggestion.contains("/"), !suggestion.contains(":"), ![".", ".."].contains(suggestion) {
                     let ext = source.pathExtension
-                    name = ext.isEmpty || suggestion.lowercased().hasSuffix("."+ext.lowercased()) ? suggestion : suggestion+"."+ext
+                    name = ext.isEmpty || suggestion.lowercased().hasSuffix("." + ext.lowercased()) ? suggestion : suggestion + "." + ext
                 }
-                let dest = folder.appendingPathComponent(name)
+                let safeName = RelayFilename.sanitizeForWindows(name, fallback: "Media." + (source.pathExtension.isEmpty ? "dat" : source.pathExtension))
+                let dest = folder.appendingPathComponent(safeName)
                 try FileManager.default.copyItem(at: source, to: dest)
                 continuation.resume(returning: dest)
             } catch { continuation.resume(throwing: error) }

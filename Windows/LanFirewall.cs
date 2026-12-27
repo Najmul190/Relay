@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
 using Microsoft.CSharp.RuntimeBinder;
 
 static class LanFirewall
@@ -15,43 +14,52 @@ static class LanFirewall
     const int Allow = 1;
     const int UacCancelled = 1223;
 
-    internal enum Access { NoPrivateNetwork, Blocked, Allowed, ApprovalRequired }
+    internal enum Access { NoPrivateNetwork, Blocked, Allowed, ApprovalRequired, Unknown }
 
     internal static Access Check(string executable)
     {
-        var policyType = Type.GetTypeFromProgID("HNetCfg.FwPolicy2", throwOnError: true)!;
-        dynamic policy = Activator.CreateInstance(policyType)!;
-        if ((policy.CurrentProfileTypes & PrivateProfile) == 0)
-            return Access.NoPrivateNetwork;
-        if (!policy.FirewallEnabled[PrivateProfile])
-            return Access.Allowed;
-        if (policy.BlockAllInboundTraffic[PrivateProfile])
-            return Access.Blocked;
-
-        var allowed = false;
-        foreach (dynamic rule in policy.Rules)
+        try
         {
-            if (!rule.Enabled || rule.Direction != Inbound || (rule.Profiles & PrivateProfile) == 0)
-                continue;
-            string? application = rule.ApplicationName;
-            if (string.IsNullOrEmpty(application) ||
-                !string.Equals(Environment.ExpandEnvironmentVariables(application), executable, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            int protocol = rule.Protocol;
-            if (protocol != Tcp && protocol != AnyProtocol)
-                continue;
-            string? ports = protocol == Tcp ? rule.LocalPorts : null;
-            if (!IncludesRelayPort(ports))
-                continue;
-
-            if (rule.Action == Block)
+            var policyType = Type.GetTypeFromProgID("HNetCfg.FwPolicy2", throwOnError: true)!;
+            dynamic policy = Activator.CreateInstance(policyType)!;
+            if ((policy.CurrentProfileTypes & PrivateProfile) == 0)
+                return Access.NoPrivateNetwork;
+            if (!policy.FirewallEnabled[PrivateProfile])
+                return Access.Allowed;
+            if (policy.BlockAllInboundTraffic[PrivateProfile])
                 return Access.Blocked;
-            if (rule.Action == Allow && AllowsLocalSubnet((string?)rule.RemoteAddresses))
-                allowed = true;
+
+            var allowed = false;
+            foreach (dynamic rule in policy.Rules)
+            {
+                if (!rule.Enabled || rule.Direction != Inbound || (rule.Profiles & PrivateProfile) == 0)
+                    continue;
+                string? application = rule.ApplicationName;
+                if (string.IsNullOrEmpty(application) ||
+                    !string.Equals(Environment.ExpandEnvironmentVariables(application), executable, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                int protocol = rule.Protocol;
+                if (protocol != Tcp && protocol != AnyProtocol)
+                    continue;
+                string? ports = protocol == Tcp ? rule.LocalPorts : null;
+                if (!IncludesRelayPort(ports))
+                    continue;
+
+                if (rule.Action == Block)
+                    return Access.Blocked;
+                if (rule.Action == Allow && AllowsLocalSubnet((string?)rule.RemoteAddresses))
+                    allowed = true;
+            }
+            return allowed || policy.DefaultInboundAction[PrivateProfile] == Allow ? Access.Allowed : Access.ApprovalRequired;
         }
-        return allowed || policy.DefaultInboundAction[PrivateProfile] == Allow ? Access.Allowed : Access.ApprovalRequired;
+        catch (Exception error) when (error is UnauthorizedAccessException or COMException or Win32Exception or RuntimeBinderException)
+        {
+            return Access.Unknown;
+        }
     }
+
+    internal static Task<Access> CheckAsync(string executable) => Task.Run(() => Check(executable));
 
     static bool IncludesRelayPort(string? ports)
     {
@@ -103,7 +111,7 @@ static class LanFirewall
                     StudioDialog.Info("Relay firewall access", "Launch Relay.exe directly to set up its firewall access.");
                 return;
             }
-            var access = Check(executable);
+            var access = await CheckAsync(executable);
             if (access != Access.ApprovalRequired)
             {
                 if (!automatic)
@@ -111,6 +119,7 @@ static class LanFirewall
                     {
                         Access.NoPrivateNetwork => "Connect Windows to a trusted network with a Private profile, then try again.",
                         Access.Blocked => "Windows Firewall has an inbound block that may prevent Relay connections. Ask your Windows administrator to review it.",
+                        Access.Unknown => "Could not inspect Windows Firewall rules with the current permissions. Verify inbound TCP 48731 manually if connections time out.",
                         _ => "Windows Firewall settings already allow this copy of Relay on Private networks. Check the connection from your iPhone."
                     });
                 return;
@@ -128,14 +137,15 @@ static class LanFirewall
             using var process = Process.Start(CreateAllowCommand(executable))
                 ?? throw new InvalidOperationException("Windows could not open firewall setup.");
             await process.WaitForExitAsync();
-            if (process.ExitCode != 0 || Check(executable) != Access.Allowed)
+            var verified = await CheckAsync(executable);
+            if (process.ExitCode != 0 || verified == Access.ApprovalRequired || verified == Access.Blocked)
                 throw new InvalidOperationException("Windows could not confirm the Relay firewall rule. Check Windows Firewall policy and try again.");
         }
         catch (Win32Exception error) when (error.NativeErrorCode == UacCancelled)
         {
             // The action remains available after the user dismisses UAC.
         }
-        catch (Exception error) when (error is COMException or Win32Exception or InvalidOperationException or RuntimeBinderException)
+        catch (Exception error) when (error is UnauthorizedAccessException or COMException or Win32Exception or InvalidOperationException or RuntimeBinderException)
         {
             StudioDialog.Info("Relay firewall access", error.Message);
         }
