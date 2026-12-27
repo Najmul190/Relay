@@ -215,17 +215,18 @@ class Hub
     }
 
 
-    public DeliveryRecord[] DeliveryHistory(int limit)
+    public DeliveryRecord[] DeliveryHistory(int limit, Func<string, bool>? matchesName = null)
     {
         lock (gate)
         {
             if (!Directory.Exists(history)) return [];
             var names = phones.List().ToDictionary(phone => phone.Id, phone => phone.Name);
             return new DirectoryInfo(history).EnumerateFiles("*.json")
-                .OrderByDescending(file => file.LastWriteTimeUtc).Take(limit)
+                .OrderByDescending(file => file.LastWriteTimeUtc)
                 .Select(file => new DeliveryRecord(JsonSerializer.Deserialize<Item>(File.ReadAllText(file.FullName))!,
                     file.Name.EndsWith(".Sent.json", StringComparison.Ordinal) ? "Sent" : "Cancelled",
-                    file.LastWriteTimeUtc, names.GetValueOrDefault(file.Name.Split('.')[1], "Former iPhone"))).ToArray();
+                    file.LastWriteTimeUtc, names.GetValueOrDefault(file.Name.Split('.')[1], "Former iPhone")))
+                .Where(record => matchesName == null || matchesName(record.Item.Name)).Take(limit).ToArray();
         }
     }
 
@@ -273,10 +274,13 @@ class Hub
         File.Exists(Path.Combine(history, $"{id}.{owner}.Sent.json")) ||
         File.Exists(Path.Combine(history, $"{id}.{owner}.Cancelled.json"));
 
-    public FailedSend[] SendFailures(int limit)
+    public FailedSend[] SendFailures(int limit, Func<string, bool>? matchesName = null)
     {
         lock (gate)
-            return failedSends.Recent().Where(failure => !WasQueued(failure.Id, failure.PhoneId)).Take(limit).ToArray();
+            return failedSends.Recent()
+                .Where(failure => (matchesName == null || matchesName(Path.GetFileName(failure.Source))) &&
+                    !WasQueued(failure.Id, failure.PhoneId))
+                .Take(limit).ToArray();
     }
 
     public void DismissFailure(Guid id)

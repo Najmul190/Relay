@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 sealed class TransferWindow : Form
@@ -34,6 +35,8 @@ sealed class TransferWindow : Form
     {
         Width = 126, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Filter transfers"
     };
+    readonly TextBox search = new() { Width = 160, PlaceholderText = "Search filenames", AccessibleName = "Search filenames" };
+    readonly System.Windows.Forms.Timer searchDelay = new() { Interval = 180 };
     readonly Label empty = new() { AutoSize = true, Visible = false, Margin = new Padding(10, 6, 0, 0) };
     TrustedPhone[] devices = [];
     bool copying;
@@ -52,6 +55,7 @@ sealed class TransferWindow : Form
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         AllowDrop = true;
+        KeyPreview = true;
         transfers.AllowDrop = true;
         transfers.AccessibleName = "Transfers";
         transfers.Columns.Add("File", 280);
@@ -77,7 +81,7 @@ sealed class TransferWindow : Form
         view.Controls.Add(new Label { Text = "Sho&w", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
         filter.Items.AddRange(Enum.GetValues<TransferFilter>().Cast<object>().ToArray());
         filter.SelectedItem = TransferFilter.All;
-        view.Controls.AddRange([filter, empty]);
+        view.Controls.AddRange([filter, search, empty]);
         var footer = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 0) };
         footer.Controls.Add(cancel);
         footer.Controls.Add(retry);
@@ -111,6 +115,27 @@ sealed class TransferWindow : Form
         reveal.Click += (_, _) => OpenSelection(revealFile);
         copyText.Click += (_, _) => CopySelectedText(writeClipboard);
         filter.SelectedIndexChanged += (_, _) => RefreshTransfers();
+        search.TextChanged += (_, _) =>
+        {
+            searchDelay.Stop();
+            if (search.TextLength == 0) RefreshTransfers();
+            else searchDelay.Start();
+        };
+        searchDelay.Tick += (_, _) => RefreshTransfers();
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyData == (Keys.Control | Keys.F))
+            {
+                e.SuppressKeyPress = true;
+                search.Focus();
+                search.SelectAll();
+            }
+            else if (e.KeyData == Keys.Escape && search.Focused && search.TextLength > 0)
+            {
+                e.SuppressKeyPress = true;
+                search.Clear();
+            }
+        };
         ConfigureReceivedMenu(revealFile, writeClipboard);
         transfers.SelectedIndexChanged += (_, _) =>
         {
@@ -164,7 +189,7 @@ sealed class TransferWindow : Form
         };
         clear.Click += (_, _) =>
         {
-            if (MessageBox.Show(this, "Clear sent, cancelled and failed entries? Original files, received files and pending deliveries stay in place.",
+            if (MessageBox.Show(this, "Clear all sent, cancelled and failed entries? Original files, received files and pending deliveries stay in place.",
                 "Clear history", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             try { hub.ClearHistory(); feedback.Text = "History cleared."; RefreshTransfers(); }
             catch (Exception error) { feedback.Text = error.Message; }
@@ -202,7 +227,7 @@ sealed class TransferWindow : Form
         Shown += (_, _) => { ApplyTheme(); ResizeColumns(); };
         staleProgress.Tick += (_, _) =>
             RenderReceiveProgress("Transfer paused. Select the same file on your iPhone to resume.");
-        FormClosed += (_, _) => { staleProgress.Dispose(); title.Font.Dispose(); };
+        FormClosed += (_, _) => { staleProgress.Dispose(); searchDelay.Dispose(); title.Font.Dispose(); };
     }
 
     void ConfigureReceivedMenu(Action<string> revealFile, Action<string> writeClipboard)
@@ -360,6 +385,7 @@ sealed class TransferWindow : Form
     public void RefreshTransfers()
     {
         if (IsDisposed) return;
+        searchDelay.Stop();
         var selected = Selection;
         var focused = transfers.FocusedItem?.Tag;
         refreshing = true;
@@ -374,18 +400,23 @@ sealed class TransferWindow : Form
                 feedback.Text = "Drop files or folders here to send.";
             transfers.Items.Clear();
             var view = (TransferFilter)(filter.SelectedItem ?? TransferFilter.All);
+            string query = search.Text.Trim();
+            var compare = CultureInfo.CurrentCulture.CompareInfo;
+            bool MatchesName(string name) => query.Length == 0 ||
+                compare.IndexOf(name, query, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
             if (view is TransferFilter.All or TransferFilter.Pending)
             {
-                foreach (var delivery in pending)
+                foreach (var delivery in pending.Where(delivery => MatchesName(delivery.Item.Name)))
                     AddRow(delivery.Item.Name, delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
                         delivery.Phone.Name, delivery.Item.Size, "", delivery);
-                foreach (var copy in hub.UndeliveredCopies())
+                foreach (var copy in hub.UndeliveredCopies().Where(copy => MatchesName(copy.Item.Name)))
                     AddRow(copy.Item.Name, "Undelivered", "Unpaired iPhone", copy.Item.Size,
                         copy.QueuedUtc.ToLocalTime().ToString("g"), copy);
             }
             bool showHistory = view is TransferFilter.All or TransferFilter.History;
-            var failures = hub.SendFailures(showHistory ? 100 : 1);
-            var history = hub.DeliveryHistory(showHistory ? 100 : 1);
+            Func<string, bool>? historyFilter = showHistory && query.Length > 0 ? MatchesName : null;
+            var failures = hub.SendFailures(showHistory ? 100 : 1, historyFilter);
+            var history = hub.DeliveryHistory(showHistory ? 100 : 1, historyFilter);
             if (showHistory)
                 foreach (var failure in failures)
                 {
@@ -396,17 +427,18 @@ sealed class TransferWindow : Form
                 }
             if (view is TransferFilter.All or TransferFilter.Received)
                 foreach (var file in new DirectoryInfo(hub.Inbox).EnumerateFiles()
-                    .OrderByDescending(file => file.CreationTimeUtc).Take(100))
+                    .Where(file => MatchesName(file.Name)).OrderByDescending(file => file.CreationTimeUtc).Take(100))
                     AddRow(file.Name, "Received", "", file.Length, file.CreationTime.ToString("g"), file.FullName);
             if (showHistory)
                 foreach (var delivery in history)
                     AddRow(delivery.Item.Name, delivery.Status, delivery.PhoneName, delivery.Item.Size,
                         delivery.FinishedUtc.ToLocalTime().ToString("g"), delivery);
-            hasHistory = history.Length > 0 || failures.Length > 0;
+            hasHistory = history.Length > 0 || failures.Length > 0 ||
+                (historyFilter != null && (hub.SendFailures(1).Length > 0 || hub.DeliveryHistory(1).Length > 0));
             bool isEmpty = transfers.Items.Count == 0;
             if (isEmpty)
             {
-                empty.Text = view switch
+                empty.Text = query.Length > 0 ? "No matching filenames" : view switch
                 {
                     TransferFilter.Pending => "No pending deliveries",
                     TransferFilter.Received => "No received files",

@@ -103,9 +103,29 @@ static class Tests
             Show("Received");
             if (list.Items.Count != 1 || !Equals(list.Items[0].Tag, received))
                 throw new InvalidOperationException("The Received filter should show the inbox and exclude queued sends.");
+            var search = view.Controls.OfType<TextBox>().Single();
+            var recent = Enumerable.Range(0, 100)
+                .Select(index => Path.Combine(hub.Inbox, $"Recent {index}.txt")).ToArray();
+            File.SetCreationTimeUtc(received, DateTime.UtcNow.AddDays(-1));
+            try
+            {
+                foreach (var file in recent) File.WriteAllText(file, "Newer");
+                window.RefreshTransfers();
+                if (list.Items.Count != 100 || list.Items.Cast<ListViewItem>().Any(row => Equals(row.Tag, received)))
+                    throw new InvalidOperationException("The older file should be outside the recent files display.");
+                search.Text = " RESUME ";
+                window.RefreshTransfers();
+                if (list.Items.Count != 1 || !Equals(list.Items[0].Tag, received))
+                    throw new InvalidOperationException("Search should find earlier files by partial filename without accents.");
+            }
+            finally
+            {
+                foreach (var file in recent) File.Delete(file);
+            }
             Show("Pending");
             if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Waiting" || copy.Visible)
                 throw new InvalidOperationException("The Pending filter should show queued deliveries without received-file actions.");
+            search.Clear();
             Show("All");
 
             var original = hub.Phones().Single();
@@ -131,6 +151,14 @@ static class Tests
             Show("History");
             if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Cancelled")
                 throw new InvalidOperationException("The History filter should show cancelled deliveries and exclude inbox files.");
+            search.Text = "NOT-FOUND";
+            window.RefreshTransfers();
+            if (list.Items.Count != 0 || !view.Controls.OfType<Label>()
+                .Any(label => label.Visible && label.Text == "No matching filenames"))
+                throw new InvalidOperationException("An empty search should explain that there are no filename matches.");
+            search.Clear();
+            if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Cancelled")
+                throw new InvalidOperationException("Clearing the search should restore the selected view.");
             hub.ClearHistory();
             window.RefreshTransfers();
             if (list.Items.Count != 0 || !view.Controls.OfType<Label>()
