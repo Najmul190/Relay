@@ -37,6 +37,7 @@ struct Home: View {
         guard !host.isEmpty else { return }
         run {
             let n = try await Transfer(Peer.load()).collect(progress:progress)
+            if Peer.localOnly && n > 0 { return "Saved \(n) in Relay. Tap a received file to export it." }
             return n == 0 ? "Up to date" : "Saved \(n) to Files → On My iPhone → Relay"
         }
     }
@@ -45,6 +46,9 @@ struct Home: View {
             List {
                 Section {
                     if host.isEmpty {
+                        if Peer.localOnly {
+                            Text("Allow LiveContainer under Settings → Privacy & Security → Local Network.").font(.footnote)
+                        }
                         Text("Open Pair iPhone in the Windows tray, then scan the code on your PC.")
                         Button("Scan pairing code",systemImage:"qrcode.viewfinder") {
                             if DataScannerViewController.isSupported && DataScannerViewController.isAvailable { scanning = true }
@@ -93,7 +97,7 @@ struct Home: View {
                     }
                 }
             }
-            .navigationTitle("Relay")
+            .navigationTitle(Peer.localOnly ? "Relay · Local" : "Relay")
             .disabled(busy)
             .onAppear { collect() }
             .onChange(of:phase) { _,state in if state == .active && !scanning && !picking { collect() } }

@@ -1,4 +1,4 @@
-name: Build SideStore IPA
+name: Build iPhone packages
 on: workflow_dispatch
 permissions:
   contents: read
@@ -20,6 +20,23 @@ jobs:
           codesign --force --sign - --entitlements Shared/Relay.entitlements Payload/Relay.app
           codesign --verify --deep Payload/Relay.app
           ditto -c -k --keepParent Payload Relay.ipa
+      - name: Package standalone LiveContainer guest
+        working-directory: iOS
+        run: |
+          set -euo pipefail
+          mkdir -p Guest/Payload/Relay.app
+          cd Guest
+          rsync -a --exclude=PlugIns --exclude=_CodeSignature ../Payload/Relay.app/ Payload/Relay.app/
+          plutil -insert RelayLocalOnly -bool YES Payload/Relay.app/Info.plist
+          plutil -replace CFBundleIdentifier -string dev.relaydrop.guest Payload/Relay.app/Info.plist
+          codesign --force --sign - Payload/Relay.app
+          codesign --verify --deep --strict Payload/Relay.app
+          test ! -d Payload/Relay.app/PlugIns
+          ditto -c -k --keepParent Payload Relay-LiveContainer.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Relay-LiveContainer
+          path: iOS/Guest/Relay-LiveContainer.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: Relay-SideStore

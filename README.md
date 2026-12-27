@@ -12,11 +12,15 @@ Use the tray menu to enable startup and Explorer integration. This is opt-in and
 
 The iOS 17+ client requires an iPhone with A12 or newer for QR scanning. GitHub Actions built the app and its Share Sheet extension on a hosted Mac. SideStore signing and transfers on physical devices still need testing.
 
-1. Sign into GitHub in Safari and open the [private iPhone build](https://github.com/Najmul190/Relay/actions/runs/52039913151). Download Relay-SideStore from Artifacts and unzip it in Files. For a fresh IPA, run Build SideStore IPA manually under Actions. No local Mac or Apple credentials in GitHub are needed.
+1. Sign into GitHub in Safari and open the [private iPhone build](https://github.com/Najmul190/Relay/actions/runs/52039913151). Download Relay-SideStore from Artifacts and unzip it in Files. For a fresh IPA, run Build iPhone packages manually under Actions. No local Mac or Apple credentials in GitHub are needed.
 2. Install that IPA directly in SideStore and choose **Keep App Extensions**. The main app and extension need the same App Group. Free developer signing generally requires refreshing within seven days. LiveContainer guest apps cannot register a Share Sheet extension.
 3. Choose Pair iPhone in the Windows tray and select your PC's Wi-Fi or Ethernet IPv4 address. Scan the QR in Relay within three minutes. Grant local network and camera access. Keep the QR private.
 4. In Photos, Safari or Files, share an item to Relay. Keep the Share Sheet open until delivery finishes. Received files appear under Downloads/Relay on Windows.
 5. For text and links, share them as text files and use Copy latest received text on Windows. In the other direction, use Send clipboard text on Windows and Copy next to the received file on iPhone. Neither device monitors the clipboard.
+
+### LiveContainer testing
+
+Download the Relay-LiveContainer artifact from Build iPhone packages. Extract it in Files and import the IPA into LiveContainer. The title reads “Relay · Local”. This variant uses a separate identity, keeps pairing data in its own Application Support directory and omits the inbound Share Sheet extension. Enable Local Network for LiveContainer. Send with the file picker and tap a received file to export it. If you already paired a different build, keep using it unless you want to switch. Changing builds requires revoking the old pairing on Windows, which isolates any pending transfers.
 
 ## Resource usage
 

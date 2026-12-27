@@ -15,7 +15,15 @@ struct Peer: Codable {
     var host: String
     let pin, key: String
 
+    static var localOnly: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "RelayLocalOnly") as? Bool == true
+    }
     static func storage() throws -> URL {
+        if localOnly {
+            let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                   appropriateFor: nil, create: true)
+            return root.appendingPathComponent("peer.json")
+        }
         // SideStore can rename App Groups during provisioning.
         var groups = ["group.dev.relaydrop.shared"]
         if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
@@ -100,8 +108,23 @@ final class Transfer {
         request.httpBody = body
         if path != "/pair" { request.setValue("Bearer "+peer.key, forHTTPHeaderField:"Authorization") }
         for (k,v) in headers { request.setValue(v, forHTTPHeaderField:k) }
-        let (data, response) = try await session.data(for: request)
+        if path == "/pair" { request.timeoutInterval = 10 }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            let app = Peer.localOnly ? "LiveContainer" : "Relay"
+            switch error.code {
+            case .timedOut, .cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost:
+                throw Failure("Couldn’t reach \(peer.host):48731 (\(error.errorCode)). Check Local Network access for \(app), Wi-Fi, the PC address and Windows Firewall.")
+            case .cancelled, .serverCertificateUntrusted, .secureConnectionFailed, .userCancelledAuthentication:
+                throw Failure("Couldn’t verify the PC at \(peer.host). Check its address and scan a fresh QR code.")
+            default: throw error
+            }
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 403 { throw Failure("The PC rejected this network. Connect to the same home network.") }
         guard (200...299).contains(status) else {
             throw Failure(status == 401 ? "Pairing expired or revoked. Open Pair iPhone on the PC." : "PC returned HTTP \(status).")
         }
