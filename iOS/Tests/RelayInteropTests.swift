@@ -82,6 +82,33 @@ final class RelayInteropTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
         let pending = try await reopened.call("/queue")
         XCTAssertTrue(try JSONDecoder().decode([Item].self, from: pending).isEmpty)
+        try await verifyEmptyFiles(using: reopened, root: root, inbox: inbox, staging: staging)
+    }
+
+    private func verifyEmptyFiles(using client: Transfer, root: URL, inbox: URL, staging: URL) async throws {
+        let emptyUpload = root.appendingPathComponent("empty-from-phone.bin")
+        try Data().write(to: emptyUpload)
+        var sent: [Int64] = []
+        try await client.send(emptyUpload) { update in
+            XCTAssertEqual(update.total, 0)
+            sent.append(update.completed)
+        }
+        XCTAssertEqual(sent, [0])
+
+        // The server queues the empty download once it has saved the upload.
+        let pending = try await client.call("/queue")
+        let items = try JSONDecoder().decode([Item].self, from: pending)
+        XCTAssertEqual(items.map(\.name), ["empty-from-pc.bin"])
+        XCTAssertEqual(items.first?.size, 0)
+        let count = try await client.collect(into: inbox, staging: staging) { _ in
+            XCTFail("A zero-byte file should not need a body range.")
+        }
+        XCTAssertEqual(count, 1)
+        let saved = inbox.appendingPathComponent("empty-from-pc.bin")
+        XCTAssertEqual(try Data(contentsOf: saved), Data())
+        let after = try await client.call("/queue")
+        XCTAssertTrue(try JSONDecoder().decode([Item].self, from: after).isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
     }
 
     private func writeUpload(to url: URL, tail: Int) throws {

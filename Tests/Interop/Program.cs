@@ -8,6 +8,8 @@ const int DownloadTail = 23;
 const int InterruptionOffset = (FullChunks / 2) * ChunkSize;
 const string DownloadName = "from-pc.bin";
 const string UploadName = "from-phone.bin";
+const string EmptyDownloadName = "empty-from-pc.bin";
+const string EmptyUploadName = "empty-from-phone.bin";
 
 // Isolated loopback fixture using the same Hub that the Windows tray runs.
 // Nothing here reads an installed profile or listens on a LAN interface.
@@ -17,6 +19,8 @@ if (args is ["serve", var workspace, var invitationFile])
     Directory.CreateDirectory(workspace);
     var hub = new Hub(Path.Combine(workspace, "profile"), Path.Combine(workspace, "inbox"));
     var source = Path.Combine(workspace, DownloadName);
+    var empty = Path.Combine(workspace, EmptyDownloadName);
+    File.WriteAllBytes(empty, []);
     using (var output = File.Create(source))
     {
         var block = new byte[ChunkSize];
@@ -34,6 +38,11 @@ if (args is ["serve", var workspace, var invitationFile])
         if (hub.InviteAccepted && Interlocked.Exchange(ref seeded, 1) == 0)
             hub.Enqueue(source, hub.Phones().Single());
     };
+    hub.Received += file =>
+    {
+        if (file.Name == EmptyUploadName)
+            hub.Enqueue(empty, hub.Phones().Single());
+    };
 
     using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
     listener.Bind(new IPEndPoint(IPAddress.Loopback, Hub.Port));
@@ -49,9 +58,13 @@ if (args is ["serve", var workspace, var invitationFile])
 }
 else if (args is ["verify", var resultWorkspace])
 {
-    var upload = Path.Combine(resultWorkspace, "inbox", UploadName);
-    if (Directory.GetFiles(Path.Combine(resultWorkspace, "inbox")).Length != 1)
-        throw new InvalidOperationException("Expected exactly one received upload.");
+    var inbox = Path.Combine(resultWorkspace, "inbox");
+    var upload = Path.Combine(inbox, UploadName);
+    var empty = Path.Combine(inbox, EmptyUploadName);
+    if (Directory.GetFiles(inbox).Length != 2)
+        throw new InvalidOperationException("Expected exactly the large upload and the empty upload.");
+    if (new FileInfo(empty).Length != 0)
+        throw new InvalidOperationException("The empty upload was not saved as a zero-byte file.");
     using (var input = File.OpenRead(upload))
     {
         if (input.Length != FullChunks * ChunkSize + UploadTail)
@@ -67,8 +80,8 @@ else if (args is ["verify", var resultWorkspace])
     }
     if (Directory.EnumerateFileSystemEntries(Path.Combine(resultWorkspace, "profile", "queue")).Any())
         throw new InvalidOperationException("The simulator did not acknowledge the download.");
-    if (Directory.EnumerateFiles(Path.Combine(resultWorkspace, "profile", "history"), "*.Sent.json").Count() != 1)
-        throw new InvalidOperationException("Expected exactly one completed delivery receipt.");
+    if (Directory.EnumerateFiles(Path.Combine(resultWorkspace, "profile", "history"), "*.Sent.json").Count() != 2)
+        throw new InvalidOperationException("Expected one completed delivery receipt for each download.");
     string[] expectedTrace = [
         "upload-response-lost", "upload-offset-checked", "upload-resumed",
         "download-range-lost", "download-range-retried",
@@ -78,7 +91,7 @@ else if (args is ["verify", var resultWorkspace])
     string[] trace = File.Exists(tracePath) ? File.ReadAllLines(tracePath) : [];
     if (!trace.SequenceEqual(expectedTrace))
         throw new InvalidOperationException($"Expected all seven recovery events. Observed: {string.Join(", ", trace)}");
-    Console.WriteLine("The server verified the 64 MiB upload and its tail, one download receipt, and all three connection-loss recoveries.");
+    Console.WriteLine("The server verified the large and empty uploads, two download receipts, and all three connection-loss recoveries.");
 }
 else
 {

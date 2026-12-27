@@ -360,6 +360,7 @@ static class Tests
         await TestResumeAfterCancellingRequestBody(hub, client, firstOwner);
         await TestUploadCanFinalizeAfterStorageFailure(hub, client);
         await TestOffsetsBeyondFourGiB(hub, client, firstOwner);
+        await TestEmptyUpload(hub, client);
         for(int i=0;i<2;i++)
         {
             var path="/upload/"+Guid.NewGuid();
@@ -726,6 +727,19 @@ static class Tests
         retry.EnsureSuccessStatusCode();
         if (await client.GetStringAsync(path) != "done" || File.ReadAllText(saved) != "abc")
             throw new InvalidOperationException("The retry did not finalize the file with its original bytes.");
+        File.Delete(saved);
+    }
+
+    static async Task TestEmptyUpload(Hub hub, HttpClient client)
+    {
+        const string name = "zero-byte.bin";
+        var path = "/upload/" + Guid.NewGuid();
+        var saved = Path.Combine(hub.Inbox, name);
+        using var empty = new ByteArrayContent([]);
+        using var response = await client.PutAsync($"{path}?name={name}&offset=0&size=0&digest={Hub.Digest(name + "\0")}", empty);
+        response.EnsureSuccessStatusCode();
+        if (await client.GetStringAsync(path) != "done" || new FileInfo(saved).Length != 0)
+            throw new InvalidOperationException("A zero-byte upload should save an empty file under its original name.");
         File.Delete(saved);
     }
 
