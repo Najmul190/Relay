@@ -12,6 +12,35 @@ struct Failure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct BatchSendInterruption: LocalizedError {
+    let confirmed: Int
+    let total: Int
+    let itemName: String?
+    let cause: Error
+    let wasCancelled: Bool
+
+    var errorDescription: String? {
+        let item = "item \(confirmed + 1)" + (itemName.map { " (“\($0)”)" } ?? "")
+        let reason = wasCancelled ? "Stopped at \(item)." : "Couldn’t finish \(item). \(cause.localizedDescription)"
+        let retry = confirmed + 1 == total ? "Select this item again to continue." : "Select this item and the remaining items again to continue."
+        return "PC confirmed \(confirmed) of \(total) items. \(reason) \(retry)"
+    }
+}
+
+@MainActor
+func sendBatch<Source>(_ items: [Source], name: (Source) -> String?,
+                       send: @MainActor (Source, Int) async throws -> Void) async throws {
+    for (index, item) in items.enumerated() {
+        do {
+            try Task.checkCancellation()
+            try await send(item, index + 1)
+        } catch {
+            throw BatchSendInterruption(confirmed: index, total: items.count, itemName: name(item),
+                                        cause: error, wasCancelled: error is CancellationError || Task.isCancelled)
+        }
+    }
+}
+
 enum TransferPermission: LocalizedError {
     case sendingDisabled
     case receivingDisabled

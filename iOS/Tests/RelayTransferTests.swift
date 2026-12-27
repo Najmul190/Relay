@@ -51,6 +51,66 @@ final class RelayTransferTests: XCTestCase {
         try Transfer(Peer(host: "127.0.0.1", pin: "", key: "test"), configuration: Self.configuration())
     }
 
+    @MainActor
+    func testUploadBatchIdentifiesLastConfirmedFileWhenSendingIsDisabled() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder); Stub.respond(using: nil) }
+        let files = try (1...3).map { index in
+            let file = folder.appendingPathComponent("File \(index).txt")
+            try Data(folder.lastPathComponent.utf8).write(to: file)
+            return file
+        }
+        Stub.respond { request in
+            if request.httpMethod == "GET" { return Reply(status: 200, data: Data("0".utf8)) }
+            let components = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+            let name = components?.queryItems?.first(where: { $0.name == "name" })?.value
+            switch name {
+            case "File 1.txt": return Reply(status: 200)
+            case "File 2.txt": return Reply(status: 403, data: Data("send-disabled".utf8))
+            default: XCTFail("A batch must stop after the denial"); return Reply(status: 500)
+            }
+        }
+        let client = try transfer()
+        do {
+            try await sendBatch(files, name: { $0.lastPathComponent }) { file, _ in
+                try await client.send(file) { _ in }
+            }
+            XCTFail("Expected the second file to be interrupted")
+        } catch let issue as BatchSendInterruption {
+            XCTAssertEqual(issue.confirmed, 1)
+            XCTAssertEqual(issue.total, 3)
+            XCTAssertEqual(issue.itemName, "File 2.txt")
+            XCTAssertFalse(issue.wasCancelled)
+            XCTAssertTrue(issue.localizedDescription.contains("PC confirmed 1 of 3 items"))
+            XCTAssertTrue(issue.localizedDescription.contains("Sending to the PC is disabled"))
+        }
+    }
+
+    @MainActor
+    func testCancellingAnUploadBatchKeepsItsConfirmedCount() async {
+        let task = Task { @MainActor in
+            var started: [Int] = []
+            do {
+                try await sendBatch(["First", "Second", "Third"], name: { $0 }) { _, position in
+                    started.append(position)
+                    if position == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                    try Task.checkCancellation()
+                }
+                XCTFail("Expected cancellation")
+            } catch let issue as BatchSendInterruption {
+                XCTAssertEqual(started, [1, 2])
+                XCTAssertEqual(issue.confirmed, 1)
+                XCTAssertEqual(issue.itemName, "Second")
+                XCTAssertTrue(issue.wasCancelled)
+                XCTAssertTrue(issue.localizedDescription.contains("Stopped at item 2"))
+            } catch {
+                XCTFail("Unexpected error \(error)")
+            }
+        }
+        await task.value
+    }
+
     func testPermissionDenialsAreDistinctFromNetworkDenials() async throws {
         defer { Stub.respond(using: nil) }
         Stub.respond { request in

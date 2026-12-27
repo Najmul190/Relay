@@ -53,6 +53,9 @@ struct Home: View {
             }
             do {
                 message = try await action()
+            } catch let interruption as BatchSendInterruption {
+                failed = !interruption.wasCancelled
+                message = interruption.localizedDescription
             } catch is CancellationError {
                 message = "Stopped. Choose the same file or check for deliveries to resume."
             } catch {
@@ -112,10 +115,9 @@ struct Home: View {
         run {
             let client = try await connectedPC()
             defer { try? rememberAddress(client.peer) }
-            for (index, url) in urls.enumerated() {
-                try Task.checkCancellation()
+            try await sendBatch(urls, name: { $0.lastPathComponent }) { url, position in
                 latestProgress = nil
-                message = "Preparing file \(index + 1) of \(urls.count)…"
+                message = "Preparing file \(position) of \(urls.count)…"
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw Failure("Select a file. For folders, use Compress in Files first.")
                 }
@@ -130,14 +132,14 @@ struct Home: View {
         run {
             let client = try await connectedPC()
             defer { try? rememberAddress(client.peer) }
-            for (index, provider) in providers.enumerated() {
-                try Task.checkCancellation()
+            try await sendBatch(providers, name: { $0.suggestedName }) { provider, position in
                 latestProgress = nil
-                message = "Importing \(index + 1) of \(providers.count) from Photos…"
+                message = "Importing \(position) of \(providers.count) from Photos…"
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: dir) }
                 let file = try await stageMedia(provider, in: dir)
+                try Task.checkCancellation()
                 try await client.send(file, onReconnect: showReconnecting, progress: progress)
             }
             return "Sent \(providers.count) to PC"
@@ -335,6 +337,7 @@ struct Home: View {
             if busy && canCancel {
                 Button("Cancel transfer") {
                     task?.cancel()
+                    latestProgress = nil
                     message = "Stopping…"
                 }
                 .font(.subheadline)

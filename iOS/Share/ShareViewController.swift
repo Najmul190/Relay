@@ -41,11 +41,11 @@ final class ShareViewController: UIViewController {
                 close.setTitle("Close", for: .normal)
             }
             do {
-                let client = try await Transfer.connect(Peer.load())
                 let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
                 guard !providers.isEmpty else { throw Failure("Nothing to send.") }
-                for provider in providers {
-                    try Task.checkCancellation()
+                let client = try await Transfer.connect(Peer.load())
+                try await sendBatch(providers, name: { $0.suggestedName }) { provider, position in
+                    self.status.text = "Preparing item \(position) of \(providers.count)…"
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                     try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
                     defer { try? FileManager.default.removeItem(at:dir) }
@@ -58,7 +58,7 @@ final class ShareViewController: UIViewController {
                         self.status.text = "\(progress.name) · \(percent)%"
                     }
                 }
-                status.text = "Saved on PC"
+                status.text = providers.count == 1 ? "Saved on PC" : "Saved \(providers.count) items on PC"
                 close.isEnabled = false
                 try await Task.sleep(for: .milliseconds(600))
                 extensionContext?.completeRequest(returningItems: nil)

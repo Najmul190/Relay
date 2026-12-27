@@ -94,7 +94,7 @@ jobs:
           test -n "$device"
           xcodebuild -project Relay.xcodeproj -scheme Relay -destination "id=$device" -parallel-testing-enabled NO -resultBundlePath RelayUI.xcresult CODE_SIGNING_ALLOWED=NO test
           summary="$(xcrun xcresulttool get test-results summary --path RelayUI.xcresult)"
-          echo "$summary" | jq -e '.passedTests >= 12 and .failedTests == 0 and .skippedTests == 0' >/dev/null
+          echo "$summary" | jq -e '.passedTests >= 14 and .failedTests == 0 and .skippedTests == 0' >/dev/null
           echo "::notice::$(echo "$summary" | jq -r '"iPhone tests: \(.passedTests) passed, \(.failedTests) failed, \(.skippedTests) skipped"')"
           dotnet "$work/bin/RelayInterop.dll" verify "$work/state"
           echo "::notice::Real HTTPS upload, range download and acknowledgement recovered after dropped connections"
