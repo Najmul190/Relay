@@ -585,6 +585,11 @@ static class Tests
     static async Task TestUploadCanFinalizeAfterStorageFailure(Hub hub, HttpClient client)
     {
         const string name = "disk-full.txt";
+        var full = new IOException("Disk full", unchecked((int)0x80070070));
+        var locked = new IOException("Locked file", unchecked((int)0x80070020));
+        if (!Hub.DescribeSendFailure(full).Contains("Free space on the drive where Relay stores its queue") ||
+            Hub.DescribeSendFailure(locked) != locked.Message)
+            throw new InvalidOperationException("Queue failures should explain recovery only for storage exhaustion.");
         var path = "/upload/" + Guid.NewGuid();
         var target = $"{path}?name={name}&size=3&digest={Hub.Digest(name + "\0abc")}&offset=";
         var saved = Path.Combine(hub.Inbox, name);
@@ -725,13 +730,15 @@ static class Tests
                 throw new InvalidOperationException("A failed retry should update the original history entry.");
 
             // A prior process may have stopped before publishing its queue metadata.
-            File.WriteAllText(Path.Combine(restarted.Queue, failure.Id.ToString()), "Partial copy");
+            var stale = Path.Combine(restarted.Queue, failure.Id.ToString());
+            File.WriteAllText(stale, "Old staged copy");
+            File.SetAttributes(stale, FileAttributes.ReadOnly);
             File.WriteAllText(source, "Original");
             restarted.Rename(first, "Renamed iPhone");
             restarted.RetryFailure(failure.Id);
             var queued = restarted.PendingDeliveries().Single();
             if (queued.Phone.Id != firstId || queued.Item.Id != failure.Id ||
-                File.ReadAllText(Path.Combine(restarted.Queue, queued.Item.Id.ToString())) != "Original" ||
+                File.ReadAllText(stale) != "Original" || File.ReadAllText(source) != "Original" ||
                 restarted.SendFailures(10).Length != 0)
                 throw new InvalidOperationException("Retry should publish one fresh copy for the original iPhone.");
 

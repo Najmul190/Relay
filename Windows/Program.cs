@@ -35,7 +35,7 @@ static class Program
     static void ReportBatchFailures(string[] failures)
     {
         if (failures.Length != 0)
-            MessageBox.Show($"{failures.Length} could not be queued. {failures[0]} Open Relay to review failed sends.", "Relay");
+            MessageBox.Show($"{failures.Length} could not be queued. {failures[0]} Open Relay to check for saved retries.", "Relay");
     }
 
     static void Start(string[] args)

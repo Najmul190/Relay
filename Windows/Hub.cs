@@ -251,13 +251,7 @@ class Hub
             File.Move(meta, archived, overwrite: true);
             try
             {
-                if (File.Exists(path))
-                {
-                    var attributes = File.GetAttributes(path);
-                    if (attributes.HasFlag(FileAttributes.ReadOnly))
-                        File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
-                    File.Delete(path);
-                }
+                DeleteStagedPayload(path);
             }
             catch
             {
@@ -322,6 +316,7 @@ class Hub
         try { CopyToQueue(id, source, recipient.Id, kind); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            string reason = DescribeSendFailure(error);
             // Clipboard sources are temporary. Their contents and paths should
             // never remain in failed history after the attempt ends.
             if (kind == "file")
@@ -329,14 +324,15 @@ class Hub
                 try
                 {
                     lock (gate)
-                        failedSends.Write(new FailedSend(id, source, recipient.Id, recipient.Name, error.Message, DateTime.UtcNow));
+                        failedSends.Write(new FailedSend(id, source, recipient.Id, recipient.Name, reason, DateTime.UtcNow));
                 }
                 catch (Exception historyError) when (historyError is IOException or UnauthorizedAccessException)
                 {
-                    throw new IOException($"{error.Message} Relay could not save this failure to history.", error);
+                    throw new IOException($"{reason} Relay couldn’t save a retry entry. Select the source and iPhone again when you’re ready to retry.", error);
                 }
                 QueueChanged?.Invoke();
             }
+            if (reason != error.Message) throw new IOException(reason, error);
             throw;
         }
 
@@ -347,6 +343,22 @@ class Hub
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         QueueChanged?.Invoke();
+    }
+
+    internal static string DescribeSendFailure(Exception error) =>
+        error is IOException io && IsStorageFull(io)
+            ? "Windows ran out of space while preparing the delivery. Free space on the drive where Relay stores its queue, then retry."
+            : error.Message;
+
+    static void DeleteStagedPayload(string path)
+    {
+        if (File.Exists(path))
+        {
+            var attributes = File.GetAttributes(path);
+            if (attributes.HasFlag(FileAttributes.ReadOnly))
+                File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+        }
+        File.Delete(path);
     }
 
     void RequireReceiver(string owner)
@@ -365,7 +377,7 @@ class Hub
             // A process interrupted before publishing queue metadata may have
             // left a payload with this attempt ID. Rebuild it from the source.
             File.Delete(dst + ".tmp");
-            File.Delete(dst);
+            DeleteStagedPayload(dst);
             // Large copies must not block authentication, tray actions or incoming files.
             if (Directory.Exists(source))
             {
@@ -393,7 +405,7 @@ class Hub
         }
         catch
         {
-            try { File.Delete(dst + ".tmp"); File.Delete(dst); }
+            try { File.Delete(dst + ".tmp"); DeleteStagedPayload(dst); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             throw;
@@ -553,6 +565,10 @@ class Hub
         name.TrimEnd(' ','.') == name && !Regex.IsMatch(name,
             @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)", RegexOptions.IgnoreCase);
 
+    // Windows reports exhausted disk space or disk quota through these HRESULTs.
+    static bool IsStorageFull(IOException error) =>
+        unchecked((uint)error.HResult) is 0x80070027 or 0x80070070 or 0x8007050F;
+
     async Task<IResult> Upload(Guid id,long offset,long size,string name,string? digest,HttpRequest request)
     {
         if (name.Length > 180 || !ValidFileName(name)
@@ -612,9 +628,8 @@ class Hub
             }
             return Results.Ok();
         }
-        catch (IOException error) when (unchecked((uint)error.HResult) is 0x80070027 or 0x80070070 or 0x8007050F)
+        catch (IOException error) when (IsStorageFull(error))
         {
-            // Windows reports a full disk or an exhausted quota through these HRESULTs.
             // Leave the partial and any commit marker in place for the next attempt.
             return Results.StatusCode(StatusCodes.Status507InsufficientStorage);
         }
