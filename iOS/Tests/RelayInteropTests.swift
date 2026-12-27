@@ -51,14 +51,36 @@ final class RelayInteropTests: XCTestCase {
         }
         XCTAssertEqual(uploadProgress, confirmedChunks + [Int64(fullChunks * chunk + uploadTail)])
 
+        let pauseOffset = Int64(fullChunks / 2 * chunk)
+        let firstSession = Task { @MainActor in
+            try await client.collect(into: inbox, staging: staging) { update in
+                if update.completed == pauseOffset {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do {
+            _ = try await firstSession.value
+            XCTFail("The download should stop at the requested offset.")
+        } catch is CancellationError { }
+
+        let pendingBeforeResume = try await client.call("/queue")
+        let item = try XCTUnwrap(JSONDecoder().decode([Item].self, from: pendingBeforeResume).first)
+        let partial = staging.appendingPathComponent(item.id)
+        XCTAssertEqual(try partial.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int(pauseOffset))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: inbox.path).isEmpty)
+
+        // Recreate the client with the same pairing and directories, as on a
+        // later launch. The server then drops the first resumed range request.
+        let reopened = try Transfer(peer)
         var downloadProgress: [Int64] = []
-        let count = try await client.collect(into: inbox, staging: staging) { downloadProgress.append($0.completed) }
+        let count = try await reopened.collect(into: inbox, staging: staging) { downloadProgress.append($0.completed) }
         XCTAssertEqual(count, 1)
-        XCTAssertEqual(downloadProgress, completedChunks + [Int64(fullChunks * chunk + downloadTail)])
+        XCTAssertEqual(downloadProgress, completedChunks.filter { $0 > pauseOffset } + [Int64(fullChunks * chunk + downloadTail)])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path), ["from-pc.bin"])
         try verifyDownload(inbox.appendingPathComponent("from-pc.bin"), tail: downloadTail)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
-        let pending = try await client.call("/queue")
+        let pending = try await reopened.call("/queue")
         XCTAssertTrue(try JSONDecoder().decode([Item].self, from: pending).isEmpty)
     }
 
