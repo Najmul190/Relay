@@ -11,6 +11,7 @@ class Hub
     public readonly string Root, Inbox, Queue;
     readonly string trust;
     public event Action<string>? Received;
+    public event Action? QueueChanged;
     readonly object gate = new();
     readonly SemaphoreSlim writer = new(1);
     readonly Lazy<X509Certificate2> identity;
@@ -50,11 +51,46 @@ class Hub
     public void Forget()
     {
         lock(gate) { ticket=null; File.Delete(trust); }
+        QueueChanged?.Invoke();
     }
     public static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
     public int Pending()
     {
         lock(gate) return Paired ? Directory.EnumerateFiles(Queue,"*."+File.ReadAllText(trust)+".json").Count() : 0;
+    }
+    public Item[] PendingItems()
+    {
+        lock (gate)
+            return Paired ? PendingItems(File.ReadAllText(trust)) : [];
+    }
+
+    Item[] PendingItems(string owner)
+    {
+        lock (gate)
+            return Directory.GetFiles(Queue, "*." + owner + ".json")
+                .OrderBy(File.GetCreationTimeUtc)
+                .Select(path => JsonSerializer.Deserialize<Item>(File.ReadAllText(path))!)
+                .ToArray();
+    }
+
+    public void CancelDelivery(Guid id)
+    {
+        string? owner;
+        lock (gate) owner = Paired ? File.ReadAllText(trust) : null;
+        if (owner != null) RemoveDelivery(id, owner);
+    }
+
+    void RemoveDelivery(Guid id, string owner)
+    {
+        var path = Path.Combine(Queue, id.ToString());
+        lock (gate)
+        {
+            var meta = path + "." + owner + ".json";
+            if (!File.Exists(meta)) return;
+            File.Delete(meta);
+            File.Delete(path);
+        }
+        QueueChanged?.Invoke();
     }
     public void Enqueue(string source, string kind="file")
     {
@@ -97,6 +133,7 @@ class Hub
             File.Delete(dst);
             throw;
         }
+        QueueChanged?.Invoke();
     }
     static bool Inside(string parent,string path)
     {
@@ -165,17 +202,20 @@ class Hub
                 return Results.Ok();
             }
         });
-        app.MapGet("/queue",(HttpContext c) => Directory.GetFiles(Queue,"*."+c.Items["owner"]+".json")
-            .Select(f=>JsonSerializer.Deserialize<Item>(File.ReadAllText(f))).ToArray());
+        app.MapGet("/queue",(HttpContext c) => PendingItems((string)c.Items["owner"]!));
         app.MapGet("/queue/{id:guid}",(Guid id,HttpContext c) => {
             var path=Path.Combine(Queue,id.ToString());
-            return File.Exists(path+"."+c.Items["owner"]+".json") ?
-                Results.File(path,"application/octet-stream",enableRangeProcessing:true) : Results.NotFound();
+            lock (gate)
+            {
+                if (!File.Exists(path+"."+c.Items["owner"]+".json")) return Results.NotFound();
+                // Acknowledgement and local cancellation can remove a queued file
+                // while an already-started response still holds its read handle.
+                return Results.Stream(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete),
+                    "application/octet-stream", enableRangeProcessing:true);
+            }
         });
         app.MapDelete("/queue/{id:guid}",(Guid id,HttpContext c) => {
-            var path=Path.Combine(Queue,id.ToString());
-            var meta=path+"."+c.Items["owner"]+".json";
-            if(File.Exists(meta)) {File.Delete(meta);File.Delete(path);}
+            RemoveDelivery(id,(string)c.Items["owner"]!);
             return Results.Ok();
         });
         app.MapGet("/upload/{id:guid}",(Guid id,HttpContext c) => {

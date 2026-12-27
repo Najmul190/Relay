@@ -35,7 +35,16 @@ static class Program
         using var tray=new NotifyIcon {Icon=Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Text="Relay",Visible=true};
         var menu=tray.ContextMenuStrip=new ContextMenuStrip();
         var ui=SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
-        if(!measure) hub.Received+=name=>ui.Post(_=>tray.ShowBalloonTip(2500,"Saved to Downloads • Relay",name,ToolTipIcon.Info),null);
+        TransferWindow? transfers = null;
+        if (!measure)
+        {
+            hub.QueueChanged += () => ui.Post(_ => transfers?.RefreshTransfers(), null);
+            hub.Received += name => ui.Post(_ =>
+            {
+                tray.ShowBalloonTip(2500, "Saved to Downloads · Relay", name, ToolTipIcon.Info);
+                transfers?.RefreshTransfers();
+            }, null);
+        }
         tray.BalloonTipClicked+=(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true});
         var status=menu.Items.Add("Relay");
         status.Enabled=false;
@@ -73,7 +82,19 @@ static class Program
         {
             try {action();} catch(Exception ex){MessageBox.Show(ex.Message,"Relay");}
         }
-        menu.Items.Add("Pair iPhone…",null,(_,_)=>Pair());
+        void OpenTransfers()
+        {
+            if (transfers is not { IsDisposed: false })
+            {
+                transfers = new TransferWindow(hub, () => Attempt(Pair));
+                transfers.Show();
+            }
+            if (transfers.WindowState == FormWindowState.Minimized)
+                transfers.WindowState = FormWindowState.Normal;
+            transfers.Activate();
+        }
+        menu.Items.Add("Open Relay", null, (_, _) => Attempt(OpenTransfers)).Font = new Font(SystemFonts.MenuFont!, FontStyle.Bold);
+        menu.Items.Add("Pair iPhone…",null,(_,_)=>Attempt(Pair));
         menu.Items.Add("Open received files",null,(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true}));
         menu.Items.Add("Send files…",null,async (_,_)=>{
             using var dialog=new OpenFileDialog {Multiselect=true};
@@ -124,8 +145,8 @@ static class Program
             if(MessageBox.Show("Revoke this iPhone? Pending files will no longer be available.","Relay",MessageBoxButtons.YesNo)==DialogResult.Yes) hub.Forget();
         });
         menu.Items.Add("Quit",null,(_,_)=>FormsApp.Exit());
-        tray.DoubleClick+=(_,_)=>Pair();
-        if(!hub.Paired && args.Length==0) Pair();
+        tray.DoubleClick += (_, _) => Attempt(OpenTransfers);
+        if (!measure && args.Length == 0) OpenTransfers();
         using var probe=new System.Windows.Forms.Timer {Interval=4000};
         if(measure)
         {

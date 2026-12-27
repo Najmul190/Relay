@@ -64,6 +64,12 @@ static class Tests
         using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync("/queue/"+zip.Id)))) Check(archive.Entries.Count==2);
         (await client.DeleteAsync("/queue/"+zip.Id)).EnsureSuccessStatusCode();
         Check(await client.GetStringAsync("/queue")=="[]");
+        hub.Enqueue(file);
+        var cancelled=hub.PendingItems().Single();
+        hub.CancelDelivery(cancelled.Id);
+        hub.CancelDelivery(cancelled.Id);
+        Check(hub.PendingItems().Length==0 && File.Exists(file));
+        Check((await client.GetAsync("/queue/"+cancelled.Id)).StatusCode==HttpStatusCode.NotFound);
         receiver.Dispose();
         root.Delete(true);
     }

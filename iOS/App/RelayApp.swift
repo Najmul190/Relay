@@ -2,6 +2,7 @@ import SwiftUI
 import VisionKit
 import Vision
 import UniformTypeIdentifiers
+import QuickLook
 
 @main struct RelayApp: App {
     var body: some Scene { WindowGroup { Home() } }
@@ -17,7 +18,15 @@ struct Home: View {
         var id: String { rawValue }
     }
     @State private var picker: Picker?
-    @State private var busy = false
+    @State private var task: Task<Void, Never>?
+    @State private var canCancel = true
+    @State private var latestProgress: TransferProgress?
+    @State private var failed = false
+    @State private var preview: URL?
+    @State private var settings = false
+    @State private var confirmRemoval = false
+    private var busy: Bool { task != nil }
+    private let accent = Color.teal
     @State private var message = ""
     @State private var files: [URL] = []
     var docs: URL { FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0] }
@@ -28,21 +37,59 @@ struct Home: View {
                 ((try? b.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast)
             }
     }
-    func run(_ action: @escaping () async throws -> String) {
+    func run(cancellable: Bool = true, _ action: @escaping () async throws -> String) {
         guard !busy else { return }
-        busy = true; message = "Connecting…"
-        Task { @MainActor in
-            defer { busy = false; refresh() }
-            do { message = try await action() } catch { message = error.localizedDescription }
+        canCancel = cancellable
+        failed = false
+        latestProgress = nil
+        message = "Connecting…"
+        task = Task { @MainActor in
+            defer {
+                task = nil
+                latestProgress = nil
+                refresh()
+            }
+            do {
+                message = try await action()
+            } catch is CancellationError {
+                message = "Stopped. Choose the same file or check for deliveries to resume."
+            } catch {
+                failed = true
+                message = error.localizedDescription
+            }
         }
     }
-    func progress(_ value: String) { Task { @MainActor in message = value } }
+    @MainActor func progress(_ value: TransferProgress) { latestProgress = value }
+
+    func sendClipboard() {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            message = "Copy text or a link first."
+            failed = true
+            return
+        }
+        guard text.utf8.count <= 1_048_576 else {
+            message = "This clipboard item exceeds 1 MB. Save it as a file to send it."
+            failed = true
+            return
+        }
+        run {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("Clipboard.txt")
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            try await Transfer(Peer.load()).send(file, progress: progress)
+            return "Clipboard text sent to PC"
+        }
+    }
     func sendFiles(_ urls: [URL]) {
         picker = nil
         guard !urls.isEmpty else { return }
         run {
             let client = try Transfer(Peer.load())
             for (index, url) in urls.enumerated() {
+                try Task.checkCancellation()
+                latestProgress = nil
                 message = "Preparing file \(index + 1) of \(urls.count)…"
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw Failure("Select a file. For folders, use Compress in Files first.")
@@ -58,6 +105,8 @@ struct Home: View {
         run {
             let client = try Transfer(Peer.load())
             for (index, provider) in providers.enumerated() {
+                try Task.checkCancellation()
+                latestProgress = nil
                 message = "Importing \(index + 1) of \(providers.count) from Photos…"
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -69,7 +118,7 @@ struct Home: View {
         }
     }
     func collect() {
-        guard picker == nil && !scanning && !busy else { return }
+        guard picker == nil && !scanning && !settings && !busy else { return }
         refresh()
         guard !host.isEmpty else { return }
         run {
@@ -82,80 +131,86 @@ struct Home: View {
         NavigationStack {
             List {
                 Section {
-                    if host.isEmpty {
-                        if Peer.localOnly {
-                            Text("Allow LiveContainer under Settings → Privacy & Security → Local Network.").font(.footnote)
-                        }
-                        Text("Open Pair iPhone in the Windows tray, then scan the code on your PC.")
-                        Button("Scan pairing code",systemImage:"qrcode.viewfinder") {
-                            if DataScannerViewController.isSupported && DataScannerViewController.isAvailable { scanning = true }
-                            else { message = "Camera scanning requires A12 or newer and camera access." }
-                        }
-                    } else {
-                        Label(host,systemImage:"desktopcomputer")
-                        Button("Send files",systemImage:"arrow.up.doc") { picker = .files }
-                        Button("Send photos or videos",systemImage:"photo.on.rectangle") { picker = .photos }
-                        Button("Check for deliveries",systemImage:"arrow.down.circle") { collect() }
-                    }
-                } footer: { HStack { if busy { ProgressView() }; Text(message) } }
-                if !files.isEmpty {
-                    Section("Received") {
-                        ForEach(files,id:\.self) { file in
-                            HStack {
-                                ShareLink(item:file) { Text(file.lastPathComponent) }
-                                Spacer()
-                                if file.pathExtension.lowercased()=="txt" {
-                                    Button("Copy") {
-                                        do { UIPasteboard.general.string = try String(contentsOf:file,encoding:.utf8); message = "Copied" }
-                                        catch { message = error.localizedDescription }
-                                    }.buttonStyle(.borderless)
-                                }
-                            }
-                        }
-                    }
+                    connectionCard
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+                if !message.isEmpty || busy {
+                    Section { transferStatus }
                 }
                 if !host.isEmpty {
-                    Section("Connection") {
-                        TextField("PC IPv4 address",text:$addressDraft).keyboardType(.decimalPad)
-                        Button("Save address") {
-                            do {
-                                var peer = try Peer.load()
-                                peer.host = addressDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                                _ = try Transfer(peer)
-                                try peer.save()
-                                host = peer.host
-                                addressDraft = peer.host
-                                collect()
-                            } catch { message = error.localizedDescription }
+                    Section("Send to PC") {
+                        Button { picker = .files } label: {
+                            actionLabel("Files", detail: "Choose from Files", icon: "doc")
                         }
-                        .disabled(addressDraft == host)
-                        Button("Remove PC from this phone",role:.destructive) {
-                            do {
-                                try FileManager.default.removeItem(at:Peer.storage())
-                                host = ""
-                                addressDraft = ""
-                                message = "Choose Forget iPhone on Windows before pairing again."
-                            } catch { message = error.localizedDescription }
+                        Button { picker = .photos } label: {
+                            actionLabel("Photos and videos", detail: "Choose from your library", icon: "photo.on.rectangle")
+                        }
+                        Button(action: sendClipboard) {
+                            actionLabel("Clipboard", detail: "Send copied text or a link", icon: "clipboard")
+                        }
+                    }
+                    .disabled(busy)
+                }
+                Section("Received") {
+                    if files.isEmpty {
+                        Label("Your received files will appear here.", systemImage: "tray")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(files, id: \.self) { file in
+                        Button { preview = file } label: {
+                            Label(file.lastPathComponent, systemImage: "doc")
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                        }
+                        .contextMenu {
+                            ShareLink(item: file)
+                            if file.pathExtension.lowercased() == "txt" {
+                                Button("Copy text", systemImage: "doc.on.doc") { copyText(file) }
+                            }
                         }
                     }
                 }
             }
             .navigationTitle(Peer.localOnly ? "Relay · Local" : "Relay")
-            .disabled(busy)
-            .onAppear {
-                addressDraft = host
-                collect()
+            .tint(accent)
+            .toolbar {
+                if !host.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Connection settings", systemImage: "gearshape") {
+                            addressDraft = host
+                            settings = true
+                        }
+                        .labelStyle(.iconOnly)
+                        .disabled(busy)
+                    }
+                }
             }
-            .onChange(of:phase) { _,state in if state == .active { collect() } }
-            .sheet(isPresented:$scanning) {
+            .refreshable {
+                collect()
+                await task?.value
+            }
+            .onAppear { collect() }
+            .onChange(of: phase) { _, state in if state == .active { collect() } }
+            .quickLookPreview($preview)
+            .sheet(isPresented: $settings) { connectionSettings }
+            .sheet(isPresented: $scanning) {
                 Scanner { json in
                     scanning = false
-                    run {
+                    run(cancellable: false) {
                         try await Transfer.pair(json)
                         host = try Peer.load().host
                         addressDraft = host
-                        return "Paired"
+                        return "Paired with your PC"
                     }
+                }
+                .ignoresSafeArea()
+                .overlay(alignment: .topTrailing) {
+                    Button("Close", systemImage: "xmark") { scanning = false }
+                        .labelStyle(.iconOnly)
+                        .padding(14)
+                        .background(.regularMaterial, in: Circle())
+                        .padding()
                 }
             }
             .sheet(item: $picker) { selection in
@@ -164,6 +219,151 @@ struct Home: View {
                 case .photos: MediaPicker(finish: sendMedia)
                 }
             }
+        }
+    }
+
+    private var connectionCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Image(systemName: host.isEmpty ? "qrcode.viewfinder" : "desktopcomputer")
+                .font(.title)
+                .foregroundStyle(accent)
+                .accessibilityHidden(true)
+            Text(host.isEmpty ? "Pair with your PC" : "Your Windows PC")
+                .font(.title2.bold())
+            Text(host.isEmpty ? "Open Pair iPhone from the Relay tray icon, then scan its QR code."
+                 : "Paired · \(host)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if host.isEmpty {
+                if Peer.localOnly {
+                    Text("Allow Local Network access for LiveContainer in Settings.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Scan QR code", systemImage: "camera") {
+                    if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
+                        scanning = true
+                    } else {
+                        message = "QR scanning needs camera access on an iPhone with A12 or newer."
+                        failed = true
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                Button("Check for deliveries", systemImage: "arrow.down.circle", action: collect)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .disabled(busy)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private func actionLabel(_ title: String, detail: String, icon: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).foregroundStyle(.primary)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 3)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(accent)
+        }
+    }
+
+    private var transferStatus: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let value = latestProgress {
+                ProgressView(value: Double(value.completed), total: Double(max(1, value.total))) {
+                    Text(value.name).lineLimit(2)
+                } currentValueLabel: {
+                    let completed = ByteCountFormatter.string(fromByteCount: value.completed, countStyle: .file)
+                    let total = ByteCountFormatter.string(fromByteCount: value.total, countStyle: .file)
+                    let speed = ByteCountFormatter.string(fromByteCount: Int64(value.bytesPerSecond), countStyle: .file)
+                    Text("\(completed) of \(total) · \(speed)/s")
+                        .font(.caption.monospacedDigit())
+                }
+            } else if busy {
+                ProgressView(message).font(.subheadline)
+            } else {
+                Label(message, systemImage: failed ? "exclamationmark.circle" : "info.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(failed ? Color.orange : Color.secondary)
+            }
+            if busy && canCancel {
+                Button("Cancel transfer") {
+                    task?.cancel()
+                    message = "Stopping…"
+                }
+                .font(.subheadline)
+                .disabled(task?.isCancelled == true)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var connectionSettings: some View {
+        NavigationStack {
+            Form {
+                Section("Windows PC") {
+                    TextField("PC IPv4 address", text: $addressDraft)
+                        .keyboardType(.decimalPad)
+                        .accessibilityLabel("PC IPv4 address")
+                    Button("Save address") {
+                        do {
+                            var peer = try Peer.load()
+                            peer.host = addressDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            _ = try Transfer(peer)
+                            try peer.save()
+                            host = peer.host
+                            settings = false
+                            collect()
+                        } catch {
+                            settings = false
+                            failed = true
+                            message = error.localizedDescription
+                        }
+                    }
+                    .disabled(addressDraft == host)
+                }
+                Button("Remove PC", role: .destructive) { confirmRemoval = true }
+                    .confirmationDialog("Remove this PC?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                        Button("Remove PC", role: .destructive, action: removePC)
+                    } message: {
+                        Text("Your received files stay on this phone. Choose Forget iPhone on Windows before pairing again.")
+                    }
+            }
+            .navigationTitle("Connection")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { settings = false } } }
+        }
+    }
+
+    private func removePC() {
+        do {
+            try FileManager.default.removeItem(at: Peer.storage())
+            host = ""
+            addressDraft = ""
+            failed = false
+            message = "PC removed"
+        } catch {
+            failed = true
+            message = error.localizedDescription
+        }
+        settings = false
+    }
+
+    private func copyText(_ file: URL) {
+        do {
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= 1_048_576 else { throw Failure("Use Files to open text larger than 1 MB.") }
+            UIPasteboard.general.string = try String(contentsOf: file, encoding: .utf8)
+            failed = false
+            message = "Copied"
+        } catch {
+            failed = true
+            message = error.localizedDescription
         }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 import CryptoKit
 import Security
 import Darwin
@@ -71,6 +72,13 @@ final class Pin: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
     }
 }
 
+struct TransferProgress {
+    let name: String
+    let completed: Int64
+    let total: Int64
+    let bytesPerSecond: Double
+}
+
 struct Item: Decodable { let id, name, kind: String; let size: Int64 }
 final class Transfer {
     let peer: Peer
@@ -114,6 +122,7 @@ final class Transfer {
         do {
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
+            try Task.checkCancellation()
             let app = Peer.localOnly ? "LiveContainer" : "Relay"
             switch error.code {
             case .timedOut, .cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost:
@@ -131,7 +140,7 @@ final class Transfer {
         return data
     }
 
-    func send(_ file: URL, progress: @escaping (String) -> Void) async throws {
+    func send(_ file: URL, progress: @MainActor (TransferProgress) -> Void) async throws {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let size = Int64(try handle.seekToEnd())
@@ -142,6 +151,7 @@ final class Transfer {
         hash.update(data: Data(name.utf8))
         hash.update(data: Data([0]))
         while let bytes = try handle.read(upToCount: Int(chunk)), !bytes.isEmpty {
+            try Task.checkCancellation()
             hash.update(data: bytes)
         }
         let key = "upload." + String(peer.key.prefix(8)) + hash.finalize().map { String(format:"%02x",$0) }.joined()
@@ -154,50 +164,77 @@ final class Transfer {
             guard var offset = Int64(state), offset >= 0, offset <= size else { throw Failure("Invalid resume position.") }
             try handle.seek(toOffset: UInt64(offset))
             repeat {
+                try Task.checkCancellation()
+                let started = DispatchTime.now().uptimeNanoseconds
                 let data = try handle.read(upToCount: Int(min(chunk,size-offset))) ?? Data()
                 if data.isEmpty && offset < size { throw Failure("The file changed while sending.") }
                 _ = try await call(path,"PUT",query:[
                     URLQueryItem(name:"size",value:String(size)), URLQueryItem(name:"offset",value:String(offset)),
                     URLQueryItem(name:"name",value:name)],body:data)
                 offset += Int64(data.count)
-                progress("\(name) · \(offset * 100 / max(size,1))%")
+                await progress(TransferProgress(name: name, completed: offset, total: size,
+                                                bytesPerSecond: rate(data.count, since: started)))
             } while offset < size
         }
         defaults.removeObject(forKey: String(key))
     }
 
-    func collect(progress: @escaping (String) -> Void) async throws -> Int {
+    private func rate(_ bytes: Int, since start: UInt64) -> Double {
+        let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+        return Double(bytes) / max(0.001, seconds)
+    }
+
+    func collect(progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let items = try JSONDecoder().decode([Item].self, from: await call("/queue"))
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         for item in items {
+            try Task.checkCancellation()
             guard UUID(uuidString:item.id) != nil, !item.name.contains("/"), !["",".",".."].contains(item.name),
                   item.size >= 0 else { throw Failure("Invalid file metadata.") }
             let path = "/queue/"+item.id
             let partial = staging.appendingPathComponent(item.id)
             let receipt = "received."+item.id
-            if !UserDefaults.standard.bool(forKey:receipt) {
+            // Write the commit marker before moving the completed partial into
+            // Documents. If Relay quits between the move and the acknowledgement,
+            // an absent partial and a present marker mean the move already ran.
+            let marker = staging.appendingPathComponent(item.id + ".commit")
+            let moved = fm.fileExists(atPath: marker.path) && !fm.fileExists(atPath: partial.path)
+            if !moved && !UserDefaults.standard.bool(forKey:receipt) {
                 if !fm.fileExists(atPath:partial.path) { fm.createFile(atPath:partial.path,contents:nil) }
                 let out = try FileHandle(forWritingTo: partial)
                 defer { try? out.close() }
                 var offset = Int64(try out.seekToEnd())
                 guard offset <= item.size else { throw Failure("Invalid partial download.") }
                 while offset < item.size {
-                    let end = min(offset+chunk,item.size)-1
+                    try Task.checkCancellation()
+                    let started = DispatchTime.now().uptimeNanoseconds
+                    let end = offset + min(chunk, item.size - offset) - 1
                     let data = try await call(path,headers:["Range":"bytes=\(offset)-\(end)"])
                     guard data.count == end-offset+1 else { throw Failure("Incomplete download.") }
                     try out.write(contentsOf:data)
                     offset += Int64(data.count)
-                    progress("\(item.name) · \(offset * 100 / max(item.size,1))%")
+                    await progress(TransferProgress(name: item.name, completed: offset, total: item.size,
+                                                    bytesPerSecond: rate(data.count, since: started)))
                 }
                 try out.synchronize()
-                var dest = docs.appendingPathComponent(item.name)
-                if fm.fileExists(atPath: dest.path) { dest = docs.appendingPathComponent(String(item.id.prefix(8))+"-"+item.name) }
+                try out.close()
+                try Task.checkCancellation()
+                let original = docs.appendingPathComponent(item.name)
+                var dest = original
+                var suffix = 2
+                while fm.fileExists(atPath: dest.path) {
+                    let stem = original.deletingPathExtension().lastPathComponent
+                    dest = docs.appendingPathComponent("\(stem) (\(suffix))")
+                    if !original.pathExtension.isEmpty { dest.appendPathExtension(original.pathExtension) }
+                    suffix += 1
+                }
+                try Data().write(to: marker, options: .atomic)
                 try fm.moveItem(at:partial,to:dest)
-                UserDefaults.standard.set(true,forKey:receipt)
             }
             _ = try await call(path,"DELETE")
+            try? fm.removeItem(at: marker)
             UserDefaults.standard.removeObject(forKey:receipt)
         }
         return items.count

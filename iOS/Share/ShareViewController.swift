@@ -35,7 +35,10 @@ final class ShareViewController: UIViewController {
                     try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
                     defer { try? FileManager.default.removeItem(at:dir) }
                     let url = try await stage(provider,in:dir)
-                    try await client.send(url) { value in Task { @MainActor in self.status.text = value } }
+                    try await client.send(url) { progress in
+                        let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
+                        self.status.text = "\(progress.name) · \(percent)%"
+                    }
                 }
                 status.text = "Saved on PC"
                 try? await Task.sleep(nanoseconds:600_000_000)
