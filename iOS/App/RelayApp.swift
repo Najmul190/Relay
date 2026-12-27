@@ -11,7 +11,11 @@ struct Home: View {
     @Environment(\.scenePhase) var phase
     @State private var host = (try? Peer.load().host) ?? ""
     @State private var scanning = false
-    @State private var picking = false
+    enum Picker: String, Identifiable {
+        case files, photos
+        var id: String { rawValue }
+    }
+    @State private var picker: Picker?
     @State private var busy = false
     @State private var message = ""
     @State private var files: [URL] = []
@@ -32,7 +36,39 @@ struct Home: View {
         }
     }
     func progress(_ value: String) { Task { @MainActor in message = value } }
+    func sendFiles(_ urls: [URL]) {
+        picker = nil
+        guard !urls.isEmpty else { return }
+        run {
+            let client = try Transfer(Peer.load())
+            for (index, url) in urls.enumerated() {
+                message = "Preparing file \(index + 1) of \(urls.count)…"
+                guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw Failure("Select a file. For folders, use Compress in Files first.")
+                }
+                try await client.send(url, progress: progress)
+            }
+            return "Sent \(urls.count) to PC"
+        }
+    }
+    func sendMedia(_ providers: [NSItemProvider]) {
+        picker = nil
+        guard !providers.isEmpty else { return }
+        run {
+            let client = try Transfer(Peer.load())
+            for (index, provider) in providers.enumerated() {
+                message = "Importing \(index + 1) of \(providers.count) from Photos…"
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: dir) }
+                let file = try await stageMedia(provider, in: dir)
+                try await client.send(file, progress: progress)
+            }
+            return "Sent \(providers.count) to PC"
+        }
+    }
     func collect() {
+        guard picker == nil && !scanning && !busy else { return }
         refresh()
         guard !host.isEmpty else { return }
         run {
@@ -56,7 +92,8 @@ struct Home: View {
                         }
                     } else {
                         Label(host,systemImage:"desktopcomputer")
-                        Button("Send files",systemImage:"arrow.up.doc") { picking = true }
+                        Button("Send files",systemImage:"arrow.up.doc") { picker = .files }
+                        Button("Send photos or videos",systemImage:"photo.on.rectangle") { picker = .photos }
                         Button("Check for deliveries",systemImage:"arrow.down.circle") { collect() }
                     }
                 } footer: { HStack { if busy { ProgressView() }; Text(message) } }
@@ -100,7 +137,7 @@ struct Home: View {
             .navigationTitle(Peer.localOnly ? "Relay · Local" : "Relay")
             .disabled(busy)
             .onAppear { collect() }
-            .onChange(of:phase) { _,state in if state == .active && !scanning && !picking { collect() } }
+            .onChange(of:phase) { _,state in if state == .active { collect() } }
             .sheet(isPresented:$scanning) {
                 Scanner { json in
                     scanning = false
@@ -111,16 +148,10 @@ struct Home: View {
                     }
                 }
             }
-            .fileImporter(isPresented:$picking,allowedContentTypes:[.item],allowsMultipleSelection:true) { result in
-                run {
-                    let urls = try result.get()
-                    let client = try Transfer(Peer.load())
-                    for url in urls {
-                        let access = url.startAccessingSecurityScopedResource()
-                        defer { if access { url.stopAccessingSecurityScopedResource() } }
-                        try await client.send(url,progress:progress)
-                    }
-                    return "Sent \(urls.count) to PC"
+            .sheet(item: $picker) { selection in
+                switch selection {
+                case .files: FilePicker(finish: sendFiles)
+                case .photos: MediaPicker(finish: sendMedia)
                 }
             }
         }
