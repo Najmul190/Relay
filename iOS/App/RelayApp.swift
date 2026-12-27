@@ -160,50 +160,55 @@ struct Home: View {
         guard !host.isEmpty else { return }
         run {
             let client = try await connectedPC()
-            defer { try? rememberAddress(client.peer) }
-            var saved = 0
-            var unavailable = 0
-            var unverified: [String] = []
-            do {
-                _ = try await client.collect(onReconnect: showReconnecting, onSaved: { file in
-                    saved += 1
-                    guard !file.lastPathComponent.hasPrefix(".") else { return }
-                    let entry = ReceivedFile.read(file)
-                    files.removeAll { $0.id == entry.id }
-                    files.insert(entry, at: files.firstIndex { entry.isNewer(than: $0) } ?? files.endIndex)
-                }, onIssue: { issue in
-                    switch issue {
-                    case .unavailable(let count): unavailable += count
-                    case .verificationFailed(let name): unverified.append(name)
-                    }
-                }, progress: progress)
-            } catch TransferPermission.receivingDisabled where saved == 0 {
-                return "This iPhone can send to the PC. Receiving is disabled on Windows."
-            } catch {
-                let status = saved == 1 ? "Saved 1 file." : "Saved \(saved) files."
-                if error is CancellationError {
-                    return (saved > 0 ? "\(status) " : "") + "Stopped. Check for deliveries to continue."
-                }
-                guard saved > 0 else { throw downloadFailure(error) }
-                throw Failure("\(status) \(downloadFailure(error).localizedDescription)")
-            }
-            if unavailable > 0 || !unverified.isEmpty {
-                var summary: [String] = []
-                if saved > 0 { summary.append(saved == 1 ? "Saved 1 file." : "Saved \(saved) files.") }
-                if unavailable > 0 {
-                    summary.append(unavailable == 1 ? "One file is unavailable on the PC." : "\(unavailable) files are unavailable on the PC.")
-                }
-                if let first = unverified.first {
-                    summary.append(unverified.count == 1 ? "Couldn’t verify “\(first)”." : "Couldn’t verify \(unverified.count) files.")
-                }
-                summary.append("Check for deliveries again to retry.")
-                return summary.joined(separator: " ")
-            }
-            guard saved > 0 else { return "Up to date" }
-            if Peer.localOnly { return "Saved \(saved) in Relay. Tap a received file to export it." }
-            return "Saved \(saved) to Files → On My iPhone → Relay"
+            return try await collectDeliveries(using: client)
         }
     }
+
+    @MainActor private func collectDeliveries(using client: Transfer, emptyMessage: String = "Up to date") async throws -> String {
+        defer { try? rememberAddress(client.peer) }
+        var saved = 0
+        var unavailable = 0
+        var unverified: [String] = []
+        do {
+            _ = try await client.collect(onReconnect: showReconnecting, onSaved: { file in
+                saved += 1
+                guard !file.lastPathComponent.hasPrefix(".") else { return }
+                let entry = ReceivedFile.read(file)
+                files.removeAll { $0.id == entry.id }
+                files.insert(entry, at: files.firstIndex { entry.isNewer(than: $0) } ?? files.endIndex)
+            }, onIssue: { issue in
+                switch issue {
+                case .unavailable(let count): unavailable += count
+                case .verificationFailed(let name): unverified.append(name)
+                }
+            }, progress: progress)
+        } catch TransferPermission.receivingDisabled where saved == 0 {
+            return "This iPhone can send to the PC. Receiving is disabled on Windows."
+        } catch {
+            let status = saved == 1 ? "Saved 1 file." : "Saved \(saved) files."
+            if error is CancellationError {
+                return (saved > 0 ? "\(status) " : "") + "Stopped. Check for deliveries to continue."
+            }
+            guard saved > 0 else { throw downloadFailure(error) }
+            throw Failure("\(status) \(downloadFailure(error).localizedDescription)")
+        }
+        if unavailable > 0 || !unverified.isEmpty {
+            var summary: [String] = []
+            if saved > 0 { summary.append(saved == 1 ? "Saved 1 file." : "Saved \(saved) files.") }
+            if unavailable > 0 {
+                summary.append(unavailable == 1 ? "One file is unavailable on the PC." : "\(unavailable) files are unavailable on the PC.")
+            }
+            if let first = unverified.first {
+                summary.append(unverified.count == 1 ? "Couldn’t verify “\(first)”." : "Couldn’t verify \(unverified.count) files.")
+            }
+            summary.append("Check for deliveries again to retry.")
+            return summary.joined(separator: " ")
+        }
+        guard saved > 0 else { return emptyMessage }
+        if Peer.localOnly { return "Saved \(saved) in Relay. Tap a received file to export it." }
+        return "Saved \(saved) to Files → On My iPhone → Relay"
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -271,10 +276,7 @@ struct Home: View {
             .sheet(isPresented: $scanning) {
                 Scanner { json in
                     scanning = false
-                    run(cancellable: false) {
-                        try await Transfer.pair(json)
-                        return try finishPairing()
-                    }
+                    pairAndCollect { try await Transfer.pair(json) }
                 }
                 .ignoresSafeArea()
                 .overlay(alignment: .topTrailing) {
@@ -376,10 +378,7 @@ struct Home: View {
                 .buttonStyle(.borderedProminent)
                 if hasPendingPairing {
                     Button("Check previous pairing", systemImage: "arrow.clockwise") {
-                        run(cancellable: false) {
-                            try await Transfer.recoverPairing()
-                            return try finishPairing()
-                        }
+                        pairAndCollect { try await Transfer.recoverPairing() }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -537,10 +536,20 @@ struct Home: View {
         settings = false
     }
 
-    private func finishPairing() throws -> String {
-        host = try Peer.load().host
-        addressDraft = host
-        return "Paired with your PC"
+    private func pairAndCollect(_ pair: @escaping () async throws -> Transfer) {
+        run(cancellable: false) {
+            let client = try await pair()
+            host = client.peer.host
+            addressDraft = host
+            canCancel = true
+            message = "Paired. Checking for deliveries…"
+            do {
+                return try await collectDeliveries(using: client, emptyMessage: "Paired with your PC")
+            } catch {
+                failed = true
+                return "Paired with your PC. \(error.localizedDescription)"
+            }
+        }
     }
 
     private func copyText(_ file: URL) {

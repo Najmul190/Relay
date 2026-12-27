@@ -19,6 +19,8 @@ final class RelayInteropTests: XCTestCase {
         let peer = Peer(host: invitation.host, pin: invitation.pin, key: key)
         let client = try Transfer(peer)
         _ = try await client.call("/pair", "POST", headers: ["X-Key": key, "X-Ticket": invitation.ticket])
+        let firstManifest = try await client.call("/queue")
+        XCTAssertEqual(try JSONDecoder().decode([Item].self, from: firstManifest).map(\.name), ["from-pc.bin"])
 
         // Exercise actual URLSession trust evaluation, even with a valid bearer credential.
         let wrongPin = try Transfer(Peer(host: invitation.host, pin: String(repeating: "0", count: 64), key: key))

@@ -371,14 +371,14 @@ final class Transfer {
         }
     }
 
-    static func pair(_ json: String) async throws {
+    static func pair(_ json: String) async throws -> Transfer {
         let invite = try JSONDecoder().decode(Invite.self, from: Data(json.utf8))
         if let pending = try? Peer.pendingPairing(), pending.pin == invite.pin {
             // The previous request may have succeeded before Relay could save it.
             // The new QR supplies the current address of the same certificate.
             var candidate = pending
             candidate.host = invite.host
-            if (try? await confirmPairing(candidate)) != nil { return }
+            if let client = try? await confirmPairing(candidate) { return client }
         }
         let key = SymmetricKey(size: .bits256).withUnsafeBytes { $0.map { String(format:"%02X",$0) }.joined() }
         let peer = Peer(host: invite.host, pin: invite.pin, key: key)
@@ -388,11 +388,14 @@ final class Transfer {
         _ = try await client.call("/pair", "POST", headers: ["X-Key":key,"X-Ticket":invite.ticket])
         try peer.save()
         try? FileManager.default.removeItem(at: pending)
+        return client
     }
 
-    private static func confirmPairing(_ peer: Peer) async throws {
-        try await Transfer(peer).probe()
+    private static func confirmPairing(_ peer: Peer) async throws -> Transfer {
+        let client = try Transfer(peer)
+        try await client.probe()
         try finishPairing(peer)
+        return client
     }
 
     private static func finishPairing(_ peer: Peer) throws {
@@ -402,9 +405,10 @@ final class Transfer {
         }
     }
 
-    static func recoverPairing() async throws {
+    static func recoverPairing() async throws -> Transfer {
         let client = try await connect(Peer.pendingPairing())
         try finishPairing(client.peer)
+        return client
     }
 
     func call(_ path: String, _ method: String = "GET", headers: [String:String] = [:],
