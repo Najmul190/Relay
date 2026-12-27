@@ -22,6 +22,7 @@ struct Home: View {
     @State private var task: Task<Void, Never>?
     @State private var canCancel = true
     @State private var latestProgress: TransferProgress?
+    @State private var checkingFile = false
     @State private var failed = false
     @State private var hasPendingPairing = (try? Peer.pendingPairing()) != nil
     @State private var preview: URL?
@@ -63,7 +64,15 @@ struct Home: View {
             }
         }
     }
-    @MainActor func progress(_ value: TransferProgress) { latestProgress = value }
+    @MainActor func progress(_ value: TransferProgress) {
+        checkingFile = false
+        latestProgress = value
+    }
+
+    @MainActor private func preparationProgress(_ value: TransferProgress) {
+        checkingFile = true
+        latestProgress = value
+    }
 
     @MainActor private func connectedPC() async throws -> Transfer {
         let saved = try Peer.load()
@@ -105,7 +114,8 @@ struct Home: View {
             try text.write(to: file, atomically: true, encoding: .utf8)
             let client = try await connectedPC()
             defer { try? rememberAddress(client.peer) }
-            try await client.send(file, onReconnect: showReconnecting, progress: progress)
+            try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
+                                  progress: progress)
             return "Clipboard text sent to PC"
         }
     }
@@ -121,7 +131,8 @@ struct Home: View {
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw Failure("Select a file. For folders, use Compress in Files first.")
                 }
-                try await client.send(url, onReconnect: showReconnecting, progress: progress)
+                try await client.send(url, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
+                                      progress: progress)
             }
             return "Sent \(urls.count) to PC"
         }
@@ -140,7 +151,8 @@ struct Home: View {
                 defer { try? FileManager.default.removeItem(at: dir) }
                 let file = try await stageMedia(provider, in: dir)
                 try Task.checkCancellation()
-                try await client.send(file, onReconnect: showReconnecting, progress: progress)
+                try await client.send(file, onReconnect: showReconnecting, onPreparationProgress: preparationProgress,
+                                      progress: progress)
             }
             return "Sent \(providers.count) to PC"
         }
@@ -416,16 +428,17 @@ struct Home: View {
         VStack(alignment: .leading, spacing: 8) {
             if let value = latestProgress {
                 ProgressView(value: Double(value.completed), total: Double(max(1, value.total))) {
-                    Text(value.name).lineLimit(2)
+                    Text(checkingFile ? "Checking \(value.name)" : value.name).lineLimit(2)
                 } currentValueLabel: {
                     let completed = ByteCountFormatter.string(fromByteCount: value.completed, countStyle: .file)
                     let total = ByteCountFormatter.string(fromByteCount: value.total, countStyle: .file)
                     let speed = ByteCountFormatter.string(fromByteCount: Int64(value.bytesPerSecond), countStyle: .file)
                     let remaining = Double(value.total - value.completed) / max(value.bytesPerSecond, 1)
-                    let eta = remaining > 1 && remaining < 36_000
+                    let eta = value.bytesPerSecond > 0 && remaining > 1 && remaining < 36_000
                         ? " · about \(Duration.seconds(remaining).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 1))) left"
                         : ""
-                    Text("\(completed) of \(total) · \(speed)/s\(eta)")
+                    let throughput = value.bytesPerSecond > 0 ? " · \(speed)/s\(eta)" : ""
+                    Text("\(completed) of \(total)\(throughput)")
                         .font(.caption.monospacedDigit())
                 }
             } else if busy {

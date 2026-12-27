@@ -435,7 +435,9 @@ final class Transfer {
     }
 
     func send(_ file: URL, onReconnect: @MainActor () -> Void = {},
+              onPreparationProgress: (@MainActor (TransferProgress) -> Void)? = nil,
               progress: @MainActor (TransferProgress) -> Void) async throws {
+        try Task.checkCancellation()
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let size = Int64(try handle.seekToEnd())
@@ -446,10 +448,28 @@ final class Transfer {
         var hash = SHA256()
         hash.update(data: Data(name.utf8))
         hash.update(data: Data([0]))
+        let started = DispatchTime.now().uptimeNanoseconds
+        var lastReport = started
+        var prepared: Int64 = 0
+        await onPreparationProgress?(TransferProgress(name: name, completed: 0, total: size, bytesPerSecond: 0))
+        try Task.checkCancellation()
         while let bytes = try handle.read(upToCount: Int(chunk)), !bytes.isEmpty {
             try Task.checkCancellation()
+            prepared += Int64(bytes.count)
+            guard prepared <= size else { throw Failure("The file grew while Relay was checking it. Choose it again to send the updated file.") }
             hash.update(data: bytes)
+            if let report = onPreparationProgress {
+                let now = DispatchTime.now().uptimeNanoseconds
+                if prepared == size || now - lastReport >= 200_000_000 {
+                    lastReport = now
+                    let elapsed = Double(now - started) / 1_000_000_000
+                    await report(TransferProgress(name: name, completed: prepared, total: size,
+                                                  bytesPerSecond: Double(prepared) / max(0.001, elapsed)))
+                    try Task.checkCancellation()
+                }
+            }
         }
+        guard prepared == size else { throw Failure("The file shrank while Relay was checking it. Choose it again to send the updated file.") }
         let digest = hash.finalize().map { String(format:"%02x",$0) }.joined()
         // Two source names can map to the same Windows name. Keep their retries separate.
         let key = "upload." + String(peer.key.prefix(8)) + digest + (name == original ? "" : "." + original)

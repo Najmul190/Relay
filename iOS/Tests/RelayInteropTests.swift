@@ -40,8 +40,15 @@ final class RelayInteropTests: XCTestCase {
         let downloadTail = 23
         let upload = root.appendingPathComponent("from-phone.bin")
         try writeUpload(to: upload, tail: uploadTail)
+        var preparation: [Int64] = []
         var uploadProgress: [Int64] = []
-        try await client.send(upload) { uploadProgress.append($0.completed) }
+        try await client.send(upload, onPreparationProgress: { preparation.append($0.completed) }) { update in
+            XCTAssertEqual(preparation.last, update.total)
+            uploadProgress.append(update.completed)
+        }
+        XCTAssertEqual(preparation.first, 0)
+        XCTAssertEqual(preparation.last, Int64(fullChunks * chunk + uploadTail))
+        XCTAssertEqual(preparation, preparation.sorted())
         // The server commits the ninth chunk and drops its reply. The client
         // checks the persisted offset before appending the remaining chunks.
         let lostReply = fullChunks / 2 + 1

@@ -55,6 +55,9 @@ final class ShareViewController: UIViewController {
                     try Task.checkCancellation()
                     try await client.send(url, onReconnect: {
                         self.status.text = "Reconnecting to your PC…"
+                    }, onPreparationProgress: { progress in
+                        let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
+                        self.status.text = "Checking \(progress.name) · \(percent)%"
                     }) { progress in
                         let percent = progress.total == 0 ? 100 : Int(100 * Double(progress.completed) / Double(progress.total))
                         self.status.text = "\(progress.name) · \(percent)%"

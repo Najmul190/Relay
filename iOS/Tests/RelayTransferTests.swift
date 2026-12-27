@@ -52,6 +52,28 @@ final class RelayTransferTests: XCTestCase {
         try Transfer(Peer(host: "127.0.0.1", pin: "", key: "test"), configuration: Self.configuration())
     }
 
+    @MainActor
+    func testCancellingPreparationDoesNotStartAnUpload() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("abc".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file); Stub.respond(using: nil) }
+        Stub.respond { _ in
+            XCTFail("Cancelling preparation must not contact the PC to start an upload.")
+            return Reply(status: 500)
+        }
+        let client = try transfer()
+        let attempt = Task { @MainActor in
+            try await client.send(file, onPreparationProgress: { update in
+                XCTAssertEqual(update.total, 3)
+                if update.completed == update.total { withUnsafeCurrentTask { $0?.cancel() } }
+            }) { _ in XCTFail("A cancelled preparation must not report uploaded bytes.") }
+        }
+        do {
+            try await attempt.value
+            XCTFail("The send should stop during preparation.")
+        } catch is CancellationError { }
+    }
+
     func testWindowsUploadNamesPreserveUsableNamesAndExtensions() {
         XCTAssertEqual(windowsUploadName("Résumé Final 🚀.pdf"), "Résumé Final 🚀.pdf")
         XCTAssertEqual(windowsUploadName("Does it fit?.txt. "), "Does it fit_.txt")
