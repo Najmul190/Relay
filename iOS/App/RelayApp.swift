@@ -69,7 +69,8 @@ struct Home: View {
     @MainActor func progress(_ value: TransferProgress) { latestProgress = value }
 
     @MainActor private func connectedPC() async throws -> Transfer {
-        let client = try await Transfer.connect(Peer.load())
+        let saved = try Peer.load()
+        let client = try await Transfer.connect(saved, preferredAddress: saved.rememberedAddress())
         try rememberAddress(client.peer)
         return client
     }

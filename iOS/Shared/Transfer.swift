@@ -107,6 +107,36 @@ struct Peer: Codable, Sendable {
         try JSONEncoder().encode(self).write(to: Self.storage(), options: [.atomic, .completeFileProtection])
     }
 
+    private struct AddressHint: Codable {
+        let pairing: String
+        let configuredHost: String
+        let host: String
+    }
+
+    private var pairingIdentifier: String {
+        SHA256.hash(data: Data((pin + "\0" + key).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func addressHintURL() throws -> URL {
+        try storage().deletingLastPathComponent().appendingPathComponent("recent-pc-address.json")
+    }
+
+    func rememberedAddress(at location: URL? = nil) -> String? {
+        guard let file = try? (location ?? Self.addressHintURL()),
+              let data = try? Data(contentsOf: file),
+              let hint = try? JSONDecoder().decode(AddressHint.self, from: data),
+              hint.pairing == pairingIdentifier, hint.configuredHost == host else { return nil }
+        return hint.host
+    }
+
+    func rememberVerifiedAddress(_ address: String, at location: URL? = nil) throws {
+        let previous = rememberedAddress(at: location)
+        guard previous != address, address != host || previous != nil else { return }
+        let file = try (location ?? Self.addressHintURL())
+        let hint = AddressHint(pairing: pairingIdentifier, configuredHost: host, host: address)
+        try JSONEncoder().encode(hint).write(to: file, options: [.atomic, .completeFileProtection])
+    }
+
     static func pendingPairingURL() throws -> URL {
         try storage().deletingLastPathComponent().appendingPathComponent("pending-peer.json")
     }
@@ -192,9 +222,20 @@ final class Transfer {
 
     /// Discovery supplies candidate addresses. The paired certificate and bearer
     /// credential still have to succeed before adopting a candidate.
-    static func connect(_ peer: Peer,
+    static func connect(_ peer: Peer, preferredAddress: String? = nil,
                         discover: @escaping @MainActor () async -> [String] = { await LocalDiscovery.addressesOnNetwork() },
                         configuration: @Sendable () -> URLSessionConfiguration = { .ephemeral }) async throws -> Transfer {
+        if let address = preferredAddress, address != peer.host, LocalDiscovery.isLocalCandidate(address) {
+            var candidate = peer
+            candidate.host = address
+            let preferred = try Transfer(candidate, configuration: configuration(), discover: discover)
+            do {
+                try await preferred.probe()
+                return preferred
+            } catch let error as TransferResponse where error.canReconnect {
+                try Task.checkCancellation()
+            }
+        }
         let direct = try Transfer(peer, configuration: configuration(), discover: discover)
         try await direct.probeOrRediscover()
         return direct

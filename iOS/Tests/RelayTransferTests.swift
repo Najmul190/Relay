@@ -179,6 +179,50 @@ final class RelayTransferTests: XCTestCase {
         }
     }
 
+    func testRememberedAddressIsBoundToTheOriginalPairingAndConfiguredHost() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hint = folder.appendingPathComponent("recent-pc-address.json")
+        let saved = Peer(host: "192.168.1.2", pin: "paired-pin", key: "original-key")
+        try saved.rememberVerifiedAddress("192.168.1.3", at: hint)
+        XCTAssertEqual(saved.rememberedAddress(at: hint), "192.168.1.3")
+
+        let edited = Peer(host: "192.168.1.4", pin: saved.pin, key: saved.key)
+        let repaired = Peer(host: saved.host, pin: saved.pin, key: "replacement-key")
+        let otherPC = Peer(host: saved.host, pin: "new-pin", key: saved.key)
+        XCTAssertNil(edited.rememberedAddress(at: hint))
+        XCTAssertNil(repaired.rememberedAddress(at: hint))
+        XCTAssertNil(otherPC.rememberedAddress(at: hint))
+        XCTAssertFalse(try String(contentsOf: hint, encoding: .utf8).contains(saved.key))
+    }
+
+    @MainActor
+    func testRememberedAddressIsProbedAndFallsBackWhenUnavailable() async throws {
+        defer { Stub.respond(using: nil) }
+        let peer = Peer(host: "192.168.1.2", pin: "paired-pin", key: "paired-key")
+        let preferred = "192.168.1.3"
+        let attempts = OSAllocatedUnfairLock(initialState: [String]())
+        Stub.respond { request in
+            XCTAssertEqual(request.url?.path, "/health")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer paired-key")
+            let host = request.url?.host ?? ""
+            let step = attempts.withLock { hosts in
+                hosts.append(host)
+                return hosts.count
+            }
+            if step == 2 && host == preferred { return Reply(status: 0, networkError: .cannotConnectToHost) }
+            return Reply(status: 204)
+        }
+        let direct = try await Transfer.connect(peer, preferredAddress: preferred, discover: { [] },
+                                                configuration: { Self.configuration() })
+        let fallback = try await Transfer.connect(peer, preferredAddress: preferred, discover: { [] },
+                                                  configuration: { Self.configuration() })
+        XCTAssertEqual(direct.peer.host, preferred)
+        XCTAssertEqual(fallback.peer.host, peer.host)
+        XCTAssertEqual(attempts.withLock { $0 }, [preferred, preferred, peer.host])
+    }
+
     @MainActor
     func testRediscoveryChecksThePairedPeerAndRejectsPublicAddresses() async throws {
         defer { Stub.respond(using: nil) }

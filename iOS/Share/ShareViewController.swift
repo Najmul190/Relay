@@ -43,7 +43,9 @@ final class ShareViewController: UIViewController {
             do {
                 let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
                 guard !providers.isEmpty else { throw Failure("Nothing to send.") }
-                let client = try await Transfer.connect(Peer.load())
+                let saved = try Peer.load()
+                let client = try await Transfer.connect(saved, preferredAddress: saved.rememberedAddress())
+                defer { try? saved.rememberVerifiedAddress(client.peer.host) }
                 try await sendBatch(providers, name: { $0.suggestedName }) { provider, position in
                     self.status.text = "Preparing item \(position) of \(providers.count)…"
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
