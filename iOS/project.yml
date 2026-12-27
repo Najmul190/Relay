@@ -85,7 +85,12 @@ targets:
   RelayTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources:
+      - path: Tests
+        excludes: [RelayInteropFixture.json]
+      - path: Tests/RelayInteropFixture.json
+        optional: true
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile.tests

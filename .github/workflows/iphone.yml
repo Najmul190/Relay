@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       simulator_tests:
-        description: Run simulator UI tests alongside packaging
+        description: Run simulator UI and HTTPS transfer tests alongside packaging
         type: boolean
         default: false
 permissions:
@@ -58,17 +58,46 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: brew install xcodegen
-      - name: Test the first-run interface
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Test the interface and actual HTTPS transfers
         working-directory: iOS
         run: |
           set -euo pipefail
+          fixture="$PWD/Tests/RelayInteropFixture.json"
+          test ! -e "$fixture" && test ! -e "$fixture.tmp"
+          work="$(mktemp -d "$RUNNER_TEMP/relay-interop.XXXXXX")"
+          server_pid=
+          cleanup() {
+            if [[ -n "$server_pid" ]]; then
+              kill "$server_pid" 2>/dev/null || true
+              wait "$server_pid" 2>/dev/null || true
+            fi
+            rm -f -- "$fixture" "$fixture.tmp"
+          }
+          trap cleanup EXIT
+          dotnet build ../Tests/Interop/RelayInterop.csproj -c Release -o "$work/bin"
+          dotnet "$work/bin/RelayInterop.dll" serve "$work/state" "$fixture" >"$work/relay.log" 2>&1 &
+          server_pid=$!
+          for attempt in {1..100}; do
+            if [[ -s "$fixture" ]]; then break; fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
+            sleep 0.1
+          done
+          if [[ ! -s "$fixture" ]]; then
+            cat "$work/relay.log" >&2
+            exit 1
+          fi
           xcodegen generate
           device="$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | .value[] | select(.name | startswith("iPhone"))][0].udid // empty')"
           test -n "$device"
           xcodebuild -project Relay.xcodeproj -scheme Relay -destination "id=$device" -parallel-testing-enabled NO -resultBundlePath RelayUI.xcresult CODE_SIGNING_ALLOWED=NO test
           summary="$(xcrun xcresulttool get test-results summary --path RelayUI.xcresult)"
-          echo "$summary" | jq -e '.passedTests >= 11 and .failedTests == 0' >/dev/null
+          echo "$summary" | jq -e '.passedTests >= 12 and .failedTests == 0 and .skippedTests == 0' >/dev/null
           echo "::notice::$(echo "$summary" | jq -r '"iPhone tests: \(.passedTests) passed, \(.failedTests) failed, \(.skippedTests) skipped"')"
+          dotnet "$work/bin/RelayInterop.dll" verify "$work/state"
+          echo "::notice::Real HTTPS upload, download, certificate pin and acknowledgement checks passed"
           xcrun xcresulttool export attachments --path RelayUI.xcresult --output-path RelayUI-screenshots
       - uses: actions/upload-artifact@v6
         if: always()

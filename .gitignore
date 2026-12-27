@@ -13,3 +13,6 @@ iOS/Payload/
 iOS/*.ipa
 iOS/*.xcodeproj/
 iOS/*.xcresult/
+
+iOS/Tests/RelayInteropFixture.json
+iOS/Tests/RelayInteropFixture.json.tmp
