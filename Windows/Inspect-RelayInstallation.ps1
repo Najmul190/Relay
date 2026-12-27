@@ -21,6 +21,22 @@ $processes = @(Get-Process -Name Relay -ErrorAction SilentlyContinue)
     IdentityFilePresent = Test-Path -LiteralPath (Join-Path $root identity.pfx) -PathType Leaf
 } | Format-List
 
+$relayProcessIds = @($processes | Select-Object -ExpandProperty Id)
+$listener = @(Get-NetTCPConnection -LocalPort 48731 -State Listen -ErrorAction SilentlyContinue)
+if ($listener.Count) {
+    $listener | Select-Object LocalAddress, LocalPort, OwningProcess,
+        @{ Name = 'OwnedByRelay'; Expression = { $_.OwningProcess -in $relayProcessIds } } |
+        Format-Table -AutoSize
+}
+else {
+    Write-Output 'No TCP listener was found on port 48731.'
+}
+
+$profiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)
+if ($profiles.Count) {
+    $profiles | Select-Object InterfaceAlias, NetworkCategory, IPv4Connectivity | Format-Table -AutoSize
+}
+
 $rules = @(Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -ErrorAction Stop |
     Where-Object { $_.Program -match '(^|[\\/])Relay\.exe$' } |
     Get-NetFirewallRule -ErrorAction Stop)

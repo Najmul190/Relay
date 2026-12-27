@@ -47,7 +47,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $metrics | ForEach-Object { Write-Host "::notice::$_" }
           $metrics | Add-Content $env:GITHUB_STEP_SUMMARY
-      - name: Check installation inspection script syntax
+      - name: Check installation inspection
         shell: powershell
         run: |
           $tokens = $null
@@ -55,6 +55,7 @@ jobs:
           $path = (Resolve-Path Windows/Inspect-RelayInstallation.ps1).Path
           [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
           if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+          & $path
       - name: Package
         shell: pwsh
         run: |
@@ -68,7 +69,7 @@ jobs:
           }
           $package = .\Windows\New-RelayWindowsPackage.ps1 -PublishDirectory dist/Relay -OutputDirectory dist/Relay-Package
           if ($package.Signed) { throw 'Preview builds should produce the unsigned package.' }
-          Copy-Item -LiteralPath Windows/Update-RelayInstallation.ps1 -Destination dist/Relay-Package/
+          Copy-Item -LiteralPath Windows/Update-RelayInstallation.ps1, Windows/Inspect-RelayInstallation.ps1 -Destination dist/Relay-Package/
           $commit = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw 'The package checkout does not match the workflow commit.' }
           "Relay $version" | Add-Content $env:GITHUB_STEP_SUMMARY
@@ -90,4 +91,5 @@ jobs:
             dist/Relay-Package/Relay-Windows.zip
             dist/Relay-Package/Relay-Windows.zip.sha256
             dist/Relay-Package/Update-RelayInstallation.ps1
+            dist/Relay-Package/Inspect-RelayInstallation.ps1
           if-no-files-found: error

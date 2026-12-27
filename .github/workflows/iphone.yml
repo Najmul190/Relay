@@ -141,6 +141,14 @@ jobs:
           echo "::notice::Both original and same-name files stayed intact in each direction"
           echo "::notice::The iPhone received and acknowledged an intact ZIP from a PC folder"
           xcrun xcresulttool export attachments --path RelayUI.xcresult --output-path RelayUI-screenshots
+      - name: Report failed simulator tests
+        if: failure()
+        working-directory: iOS
+        run: |
+          if [[ -d RelayUI.xcresult ]]; then
+            xcrun xcresulttool get test-results summary --path RelayUI.xcresult |
+              jq -r '.testFailures[]? | "::error::Simulator test failed: \(.testIdentifier // .testName // "unknown test")"'
+          fi
       - uses: actions/upload-artifact@v6
         if: always()
         with:

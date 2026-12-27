@@ -16,6 +16,8 @@ From the repository root, run this as the Windows user who normally runs Relay.
 Record the executable in use, the sign-in and Explorer commands, and the matching rule's
 program path, enabled state, profile, port and remote scope. The rule can point to the
 physical executable on another drive when the launch path goes through a junction.
+For a connection timeout, check that a Relay process owns the TCP listener on port
+48731 and that the Wi-Fi or Ethernet connection category matches the firewall rule.
 For an already paired installation, stop here if the identity file is missing or the script reports neither a legacy pairing nor additional paired phones and investigate under which account Relay has been running.
 The script reports presence only because those files are sensitive.
 
