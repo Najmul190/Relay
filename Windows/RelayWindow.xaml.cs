@@ -501,9 +501,9 @@ public partial class RelayWindow : Window
     {
         try
         {
-            var files = new DirectoryInfo(hub.Inbox)
-                .GetFiles()
-                .OrderByDescending(f => f.LastWriteTimeUtc)
+            var files = hub.ListReceived()
+                .Select(r => new FileInfo(r.FullPath))
+                .Where(f => f.Exists)
                 .Take(50)
                 .ToArray();
 
@@ -807,10 +807,12 @@ public partial class RelayWindow : Window
     {
         try
         {
-            var file = new DirectoryInfo(hub.Inbox).GetFiles("*.txt").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
-            if (file == null || file.Length > 1024 * 1024)
+            var file = hub.ListReceived()
+                .Select(r => new FileInfo(r.FullPath))
+                .FirstOrDefault(f => f.Exists && f.Extension.Equals(".txt", StringComparison.OrdinalIgnoreCase) && f.Length <= 1024 * 1024);
+            if (file == null)
             {
-                ShowBanner("No recent text file under 1 MB.", isError: true);
+                ShowBanner("No recent received text file under 1 MB.", isError: true);
                 return;
             }
             System.Windows.Clipboard.SetText(File.ReadAllText(file.FullName));
@@ -866,6 +868,7 @@ public partial class RelayWindow : Window
             try
             {
                 FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+                hub.UntrackReceived(path);
                 ShowBanner($"Moved {Path.GetFileName(path)} to Recycle Bin.", isError: false);
                 RefreshReceived();
             }

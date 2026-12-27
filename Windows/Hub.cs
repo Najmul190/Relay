@@ -7,13 +7,14 @@ using System.Text.RegularExpressions;
 
 record Item(Guid Id, string Name, long Size, string Kind);
 record ReceivedMessage(Guid Id, string Text, DateTime ReceivedUtc, string? SavedPath = null);
+record ReceivedFileRecord(string FullPath, string Name, DateTime ReceivedUtc);
 class Hub
 {
     public const int Port = 48731;
     public const long MaxInlineTextBytes = 8192;
     public readonly string Root, Queue;
     public string Inbox { get; private set; }
-    readonly string trust, messagesFile;
+    readonly string trust, messagesFile, receivedFile;
     public event Action<string>? Received;
     public event Action<ReceivedMessage>? MessageReceived;
     public event Action? StateChanged;
@@ -31,6 +32,7 @@ class Hub
         Queue = Directory.CreateDirectory(Path.Combine(root,"queue")).FullName;
         trust = Path.Combine(root,"phone");
         messagesFile = Path.Combine(root,"messages.json");
+        receivedFile = Path.Combine(root,"received.json");
         identity=new Lazy<X509Certificate2>(()=>OpenIdentity(Path.Combine(root,"identity.pfx")));
     }
     static X509Certificate2 OpenIdentity(string path)
@@ -144,9 +146,54 @@ class Hub
         {
             var list = ListMessages().Select(m => m.Id == id ? m with { SavedPath = dest } : m).ToList();
             SaveMessagesLocked(list);
+            TrackReceivedLocked(dest);
         }
         StateChanged?.Invoke();
         return dest;
+    }
+    public ReceivedFileRecord[] ListReceived()
+    {
+        lock (gate)
+        {
+            if (!File.Exists(receivedFile)) return [];
+            try
+            {
+                var items = JsonSerializer.Deserialize<ReceivedFileRecord[]>(File.ReadAllText(receivedFile)) ?? [];
+                return items.Where(r => File.Exists(r.FullPath)).ToArray();
+            }
+            catch { return []; }
+        }
+    }
+    void TrackReceivedLocked(string fullPath)
+    {
+        var existing = File.Exists(receivedFile)
+            ? (JsonSerializer.Deserialize<ReceivedFileRecord[]>(File.ReadAllText(receivedFile)) ?? [])
+            : [];
+        var updated = existing
+            .Where(r => !string.Equals(r.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
+            .Prepend(new ReceivedFileRecord(fullPath, Path.GetFileName(fullPath), DateTime.UtcNow))
+            .Take(100)
+            .ToArray();
+        var tmp = receivedFile + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(updated));
+        File.Move(tmp, receivedFile, true);
+    }
+    public void UntrackReceived(string fullPath)
+    {
+        lock (gate)
+        {
+            if (!File.Exists(receivedFile)) return;
+            try
+            {
+                var existing = JsonSerializer.Deserialize<ReceivedFileRecord[]>(File.ReadAllText(receivedFile)) ?? [];
+                var updated = existing.Where(r => !string.Equals(r.FullPath, fullPath, StringComparison.OrdinalIgnoreCase)).ToArray();
+                var tmp = receivedFile + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(updated));
+                File.Move(tmp, receivedFile, true);
+            }
+            catch { }
+        }
+        StateChanged?.Invoke();
     }
     public void DeleteMessage(Guid id)
     {
@@ -353,6 +400,7 @@ class Hub
                 File.WriteAllText(path+".part:Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
                 File.Move(path+".part",dest);
                 File.WriteAllText(path+".done","");
+                TrackReceivedLocked(dest);
                 Received?.Invoke(Path.GetFileName(dest));
 
             }

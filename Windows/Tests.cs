@@ -62,6 +62,11 @@ static class Tests
         }
         var file=Path.Combine(hub.Inbox,"test (2).txt");
         Check(File.ReadAllText(file)=="abcdef");
+        var unrelated = Path.Combine(hub.Inbox, "unrelated-download.pdf");
+        File.WriteAllText(unrelated, "other");
+        Check(hub.ListReceived().Any(r => r.FullPath == file));
+        Check(!hub.ListReceived().Any(r => r.FullPath == unrelated));
+        File.Delete(unrelated);
         Check((await client.PutAsync("/upload/"+Guid.NewGuid()+"?size=1&offset=0&name=..%5Cx",new StringContent("x"))).StatusCode==HttpStatusCode.BadRequest);
         foreach(var folder in new[] { hub.Root, hub.Queue, root.FullName })
         {
