@@ -163,6 +163,7 @@ struct Home: View {
             defer { try? rememberAddress(client.peer) }
             var saved = 0
             var unavailable = 0
+            var unverified: [String] = []
             do {
                 _ = try await client.collect(onReconnect: showReconnecting, onSaved: { file in
                     saved += 1
@@ -170,7 +171,12 @@ struct Home: View {
                     let entry = ReceivedFile.read(file)
                     files.removeAll { $0.id == entry.id }
                     files.insert(entry, at: files.firstIndex { entry.isNewer(than: $0) } ?? files.endIndex)
-                }, onUnavailable: { unavailable += $0 }, progress: progress)
+                }, onIssue: { issue in
+                    switch issue {
+                    case .unavailable(let count): unavailable += count
+                    case .verificationFailed(let name): unverified.append(name)
+                    }
+                }, progress: progress)
             } catch TransferPermission.receivingDisabled where saved == 0 {
                 return "This iPhone can send to the PC. Receiving is disabled on Windows."
             } catch {
@@ -181,10 +187,17 @@ struct Home: View {
                 guard saved > 0 else { throw downloadFailure(error) }
                 throw Failure("\(status) \(downloadFailure(error).localizedDescription)")
             }
-            if unavailable > 0 {
-                let summary = saved > 0 ? "Saved \(saved). " : ""
-                let skipped = unavailable == 1 ? "One file is unavailable" : "\(unavailable) files are unavailable"
-                return "\(summary)\(skipped) on the PC. Check for deliveries again when ready."
+            if unavailable > 0 || !unverified.isEmpty {
+                var summary: [String] = []
+                if saved > 0 { summary.append(saved == 1 ? "Saved 1 file." : "Saved \(saved) files.") }
+                if unavailable > 0 {
+                    summary.append(unavailable == 1 ? "One file is unavailable on the PC." : "\(unavailable) files are unavailable on the PC.")
+                }
+                if let first = unverified.first {
+                    summary.append(unverified.count == 1 ? "Couldn’t verify “\(first)”." : "Couldn’t verify \(unverified.count) files.")
+                }
+                summary.append("Check for deliveries again to retry.")
+                return summary.joined(separator: " ")
             }
             guard saved > 0 else { return "Up to date" }
             if Peer.localOnly { return "Saved \(saved) in Relay. Tap a received file to export it." }

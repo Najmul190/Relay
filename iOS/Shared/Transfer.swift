@@ -255,6 +255,11 @@ private struct DeliveryManifest: Decodable {
     let unavailable: Set<UUID>
 }
 
+enum DeliveryIssue: Equatable, Sendable {
+    case unavailable(Int)
+    case verificationFailed(String)
+}
+
 final class Transfer {
     private let endpoint: OSAllocatedUnfairLock<Peer>
     private let discover: @MainActor () async -> [String]
@@ -568,18 +573,18 @@ final class Transfer {
     }
 
     func collect(onReconnect: @MainActor () -> Void = {}, onSaved: @MainActor (URL) -> Void = { _ in },
-                 onUnavailable: @MainActor (Int) -> Void = { _ in },
+                 onIssue: @MainActor (DeliveryIssue) -> Void = { _ in },
                  progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         return try await collect(into: docs, staging: staging, onReconnect: onReconnect, onSaved: onSaved,
-                                 onUnavailable: onUnavailable, progress: progress)
+                                 onIssue: onIssue, progress: progress)
     }
 
     func collect(into docs: URL, staging: URL, onReconnect: @MainActor () -> Void = {},
                  onSaved: @MainActor (URL) -> Void = { _ in },
-                 onUnavailable: @MainActor (Int) -> Void = { _ in },
+                 onIssue: @MainActor (DeliveryIssue) -> Void = { _ in },
                  progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let data = try await replayAfterInterruption(onReconnect: onReconnect) {
             try await call("/queue", query: [URLQueryItem(name: "includeUnavailable", value: "1")])
@@ -603,7 +608,7 @@ final class Transfer {
         if docs.standardizedFileURL != staging.standardizedFileURL {
             discardStaleDownloads(in: staging, pending: pending)
         }
-        if !unavailable.isEmpty { await onUnavailable(unavailable.count) }
+        if !unavailable.isEmpty { await onIssue(.unavailable(unavailable.count)) }
         let fm = FileManager.default
         var collected = 0
         deliveries: for item in manifest.files {
@@ -644,7 +649,7 @@ final class Transfer {
                         try fm.removeItem(at: partial)
                         continue deliveries
                     } catch TransferResponse.deliveryUnavailable {
-                        await onUnavailable(1)
+                        await onIssue(.unavailable(1))
                         continue deliveries
                     }
                     guard data.count == end-offset+1 else { throw Failure("Incomplete download.") }
@@ -659,7 +664,8 @@ final class Transfer {
                 if let expected = item.sha256, try fileDigest(partial) != expected.uppercased() {
                     try? fm.removeItem(at: marker)
                     try fm.removeItem(at: partial)
-                    throw Failure("The download of \(item.name) could not be verified. Check for deliveries again to download a fresh copy.")
+                    await onIssue(.verificationFailed(item.name))
+                    continue deliveries
                 }
                 try Data().write(to: marker, options: .atomic)
                 let file = try moveDownload(partial, named: item.name, into: docs)
