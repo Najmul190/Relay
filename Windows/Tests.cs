@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 static class Tests
 {
@@ -240,6 +242,7 @@ static class Tests
         Check(File.ReadAllText(originalTrust) == firstOwner);
         Check(hub.Phones().Single().Name == "Personal");
         await TestOffsetWaitsForAcceptedChunk(hub, client, firstOwner);
+        await TestOffsetsBeyondFourGiB(hub, client, firstOwner);
         for(int i=0;i<2;i++)
         {
             var path="/upload/"+Guid.NewGuid();
@@ -423,6 +426,70 @@ static class Tests
         using var response = await upload;
         response.EnsureSuccessStatusCode();
         if (await offset != "6") throw new InvalidOperationException("The offset read missed part of the accepted upload.");
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool DeviceIoControl(SafeFileHandle device, uint code, IntPtr input, uint inputSize,
+        IntPtr output, uint outputSize, out uint returned, IntPtr overlapped);
+
+    static async Task TestOffsetsBeyondFourGiB(Hub hub, HttpClient client, string owner)
+    {
+        const long offset = (1L << 32) + 19;
+        const string name = "large-offset.bin";
+        const uint setSparse = 0x000900C4; // FSCTL_SET_SPARSE
+        byte[] tail = [0x01, 0x22, 0x44, 0x88, 0xff];
+        long size = offset + tail.Length;
+        var uploadId = Guid.NewGuid();
+        var upload = "/upload/" + uploadId;
+        var partial = Path.Combine(hub.Root, $"{owner}.{uploadId}.part");
+        using (var file = File.Create(partial))
+        {
+            if (!DeviceIoControl(file.SafeFileHandle, setSparse, IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Could not create the sparse transfer fixture.");
+            file.SetLength(offset);
+        }
+
+        if (await client.GetStringAsync(upload) != FormattableString.Invariant($"{offset}"))
+            throw new InvalidOperationException("The resume query truncated the saved upload offset.");
+
+        using var content = new ByteArrayContent(tail);
+        using var result = await client.PutAsync(FormattableString.Invariant($"{upload}?name={name}&size={size}&offset={offset}"), content);
+        result.EnsureSuccessStatusCode();
+        if (await client.GetStringAsync(upload) != "done")
+            throw new InvalidOperationException("The resumed upload did not commit.");
+
+        var received = Path.Combine(hub.Inbox, name);
+        if (new FileInfo(received).Length != size)
+            throw new InvalidOperationException("The received file size was truncated.");
+        var delivery = new Item(Guid.NewGuid(), name, size, "file");
+        var staged = Path.Combine(hub.Queue, delivery.Id.ToString());
+        File.Move(received, staged);
+        File.WriteAllText(staged + "." + owner + ".json", JsonSerializer.Serialize(delivery));
+        try
+        {
+            var listed = (await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
+            if (listed.Id != delivery.Id || listed.Size != size)
+                throw new InvalidOperationException("The download manifest truncated the file size.");
+
+            var path = "/queue/" + delivery.Id;
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            request.Headers.Range = new RangeHeaderValue(offset - 2, null);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            var range = response.Content.Headers.ContentRange;
+            if (response.StatusCode != HttpStatusCode.PartialContent || range?.From != offset - 2 ||
+                range.To != size - 1 || range.Length != size || response.Content.Headers.ContentLength != tail.Length + 2)
+                throw new InvalidOperationException("The range response truncated the large file offset.");
+            byte[] expected = [0, 0, ..tail];
+            if (!(await response.Content.ReadAsByteArrayAsync()).SequenceEqual(expected))
+                throw new InvalidOperationException("The range response returned different bytes from the resumed upload.");
+        }
+        finally
+        {
+            // Keep this fixture out of normal delivery history and the inbox.
+            File.Delete(staged + "." + owner + ".json");
+            File.Delete(staged);
+        }
     }
 
     sealed class HeldChunk(CancellationToken timeout) : HttpContent

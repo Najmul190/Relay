@@ -2,7 +2,7 @@
 
 ## Hosted checks
 
-- Run **Build and test Windows**. Verify the transfer self-test, transfer-window smoke test, packaging and signing preflight, in-place update and rollback checks, and 32 MiB benchmark. Compare private memory and idle CPU on equivalent hardware and builds.
+- Run **Build and test Windows**. Verify the transfer self-test, including upload resume and download ranges beyond 4 GiB on a sparse fixture, the transfer-window smoke test, packaging and signing preflight, in-place update and rollback checks, and 32 MiB benchmark. Compare private memory and idle CPU on equivalent hardware and builds.
 - Run **Build iPhone packages** with simulator tests enabled. Verify the first-run screen and the real HTTPS round trip against the shared Relay server code on the hosted Mac. The test checks pairing, a mismatched certificate, and recovery after dropping an accepted upload chunk's response, a download range request, and the final acknowledgement response. Download both the LiveContainer and SideStore artifacts from that run.
 - Use matching artifacts from the same candidate commit for physical testing.
 
