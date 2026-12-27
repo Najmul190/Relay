@@ -222,6 +222,7 @@ static class Tests
     public static async Task Run()
     {
         TestFailedHistory();
+        await TestUploadSurvivesReceiverRestart();
         var root=Directory.CreateTempSubdirectory("RelayTest");
         var hub=new Hub(Path.Combine(root.FullName,"profile"),Path.Combine(root.FullName,"inbox"));
         using var receiver=new Receiver(hub,true,ex=>throw ex);
@@ -423,6 +424,81 @@ static class Tests
         Check(hub.DeliveryHistory(10).Length==0 && File.Exists(file));
         receiver.Dispose();
         root.Delete(true);
+    }
+
+    static async Task TestUploadSurvivesReceiverRestart()
+    {
+        var root = Directory.CreateTempSubdirectory("RelayRestartTest");
+        try
+        {
+            var profile = Path.Combine(root.FullName, "profile");
+            var inbox = Path.Combine(root.FullName, "inbox");
+            var firstHub = new Hub(profile, inbox);
+            using var invite = JsonDocument.Parse(firstHub.Invite("127.0.0.1"));
+            var pin = invite.RootElement.GetProperty("pin").GetString();
+            var key = new string('c', 64);
+            var path = "/upload/" + Guid.NewGuid();
+            const string name = "restart.txt";
+            const string firstHalf = "before ";
+            const string secondHalf = "after restart";
+            string expected = firstHalf + secondHalf;
+            string target = $"{path}?name={name}&size={expected.Length}&digest={Hub.Digest(name + "\0" + expected)}";
+            string saved = Path.Combine(inbox, name);
+
+            HttpClient Connect(Receiver receiver)
+            {
+                var client = new HttpClient(new HttpClientHandler
+                {
+                    ServerCertificateCustomValidationCallback = (_, cert, _, _) =>
+                        cert?.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256) == pin
+                })
+                {
+                    BaseAddress = new Uri("https://" + receiver.Endpoint),
+                    Timeout = TimeSpan.FromSeconds(10)
+                };
+                client.DefaultRequestHeaders.Authorization = new("Bearer", key);
+                return client;
+            }
+
+            using (var first = new Receiver(firstHub, true, ex => throw ex))
+            using (var client = Connect(first))
+            {
+                using var pairing = new HttpRequestMessage(HttpMethod.Post, "/pair");
+                pairing.Headers.Add("X-Key", key);
+                pairing.Headers.Add("X-Ticket", invite.RootElement.GetProperty("ticket").GetString());
+                using var paired = await client.SendAsync(pairing);
+                paired.EnsureSuccessStatusCode();
+
+                using var chunk = new StringContent(firstHalf);
+                using var response = await client.PutAsync(target + "&offset=0", chunk);
+                response.EnsureSuccessStatusCode();
+                if (File.Exists(saved)) throw new InvalidOperationException("A partial upload appeared in the inbox.");
+            }
+
+            using (var restarted = new Receiver(new Hub(profile, inbox), true, ex => throw ex))
+            using (var client = Connect(restarted))
+            {
+                if (await client.GetStringAsync(path) != firstHalf.Length.ToString())
+                    throw new InvalidOperationException("Restarting the receiver lost the original upload offset.");
+
+                using var chunk = new StringContent(secondHalf);
+                using var response = await client.PutAsync(target + "&offset=" + firstHalf.Length, chunk);
+                response.EnsureSuccessStatusCode();
+                if (File.ReadAllText(saved) != expected)
+                    throw new InvalidOperationException("The received bytes changed after resuming the upload.");
+            }
+
+            using var reopened = new Receiver(new Hub(profile, inbox), true, ex => throw ex);
+            using var retry = Connect(reopened);
+            if (await retry.GetStringAsync(path) != "done")
+                throw new InvalidOperationException("Restarting the receiver lost the completed upload receipt.");
+            using var replay = new StringContent(secondHalf);
+            using var replayed = await retry.PutAsync(target + "&offset=" + firstHalf.Length, replay);
+            replayed.EnsureSuccessStatusCode();
+            if (Directory.GetFiles(inbox).Length != 1 || File.ReadAllText(saved) != expected)
+                throw new InvalidOperationException("Replaying a completed upload after restart changed the inbox.");
+        }
+        finally { root.Delete(true); }
     }
 
     static async Task TestOffsetWaitsForAcceptedChunk(Hub hub, HttpClient client, string owner)
