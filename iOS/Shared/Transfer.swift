@@ -131,6 +131,10 @@ final class Transfer {
         return data
     }
 
+    func ping() async throws {
+        _ = try await call("/health")
+    }
+
     func send(_ file: URL, progress: @escaping (String, Double?) -> Void) async throws {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }

@@ -10,18 +10,28 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.VisualBasic.FileIO;
 using Microsoft.Win32;
 using QRCoder;
 
 sealed record QueueRow(Guid Id, string Name, string Meta);
-sealed record ReceivedRow(string FullPath, string Name, string Meta, Visibility CopyVisibility);
+sealed record ReceivedRow(
+    string FullPath,
+    string Name,
+    string Meta,
+    Visibility CopyVisibility,
+    string? LinkUrl,
+    Visibility LinkVisibility);
 
 public partial class RelayWindow : Window
 {
     readonly Hub hub;
+    readonly AppSettings settings;
+    readonly ReceiverController receiverController;
     readonly Action quitApp;
     readonly DispatcherTimer qrTimer;
-    readonly FileSystemWatcher? inboxWatcher;
+    FileSystemWatcher? inboxWatcher;
+    ReceivedRow[] allReceived = [];
     DateTime qrExpiresAt;
     bool showingSettings;
     bool allowClose;
@@ -31,22 +41,47 @@ public partial class RelayWindow : Window
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-    internal RelayWindow(Hub hub, Action quitApp)
+    internal RelayWindow(Hub hub, AppSettings settings, ReceiverController receiverController, Action quitApp)
     {
         this.hub = hub;
+        this.settings = settings;
+        this.receiverController = receiverController;
         this.quitApp = quitApp;
         InitializeComponent();
 
-        InboxPathText.Text = hub.Inbox;
         hub.StateChanged += () => Dispatcher.BeginInvoke(RefreshAll);
-        hub.Received += name => Dispatcher.BeginInvoke(() => {
+        receiverController.StateChanged += () => Dispatcher.BeginInvoke(UpdateReceiverStatus);
+        hub.Received += name => Dispatcher.BeginInvoke(() =>
+        {
             RefreshReceived();
-            ShowBanner($"Received {name}", isError: false);
+            var fullPath = Path.Combine(hub.Inbox, name);
+            if (settings.AutoCopyReceivedText && name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && File.Exists(fullPath))
+            {
+                try
+                {
+                    if (new FileInfo(fullPath).Length <= 1024 * 1024)
+                    {
+                        System.Windows.Clipboard.SetText(File.ReadAllText(fullPath));
+                        ShowBanner($"Received and copied {name}.", isError: false);
+                        return;
+                    }
+                }
+                catch { }
+            }
+            ShowBanner($"Received {name}.", isError: false);
         });
 
         qrTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         qrTimer.Tick += (_, _) => UpdateQrCountdown();
 
+        ResetInboxWatcher();
+        RefreshAll();
+    }
+
+    void ResetInboxWatcher()
+    {
+        inboxWatcher?.Dispose();
+        inboxWatcher = null;
         try
         {
             inboxWatcher = new FileSystemWatcher(hub.Inbox) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite };
@@ -56,8 +91,6 @@ public partial class RelayWindow : Window
             inboxWatcher.EnableRaisingEvents = true;
         }
         catch { }
-
-        RefreshAll();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -94,7 +127,7 @@ public partial class RelayWindow : Window
         Hide();
     }
 
-    void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    async void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
@@ -104,26 +137,44 @@ public partial class RelayWindow : Window
                 UpdateActiveTab();
                 e.Handled = true;
             }
+            else if (!string.IsNullOrEmpty(ReceivedSearchBox.Text))
+            {
+                ReceivedSearchBox.Text = "";
+                e.Handled = true;
+            }
             else
             {
                 Close();
                 e.Handled = true;
             }
+            return;
+        }
+
+        if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control &&
+            !showingSettings && hub.Paired && !ReceivedSearchBox.IsKeyboardFocusWithin)
+        {
+            e.Handled = true;
+            await SendSmartClipboardAsync();
         }
     }
 
     void RefreshAll()
     {
         var paired = hub.Paired;
-        StatusDot.Fill = (SolidColorBrush)FindResource(paired ? "AccentSignalBrush" : "ControlBorderBrush");
-        StatusText.Text = paired ? "Paired" : "Not paired";
+        StatusDot.Fill = (SolidColorBrush)FindResource(paired && receiverController.IsRunning ? "AccentSignalBrush" : "ControlBorderBrush");
+        StatusText.Text = !receiverController.IsRunning ? "Paused" : paired ? "Paired" : "Not paired";
         ForgetButton.IsEnabled = paired;
         DeviceStatusDetail.Text = paired
             ? "An iPhone is paired with this PC over HTTPS on TCP 48731. Forgetting it revokes access immediately."
             : "No iPhone paired yet. Open Transfer to scan the pairing QR code.";
 
+        InboxPathText.Text = hub.Inbox;
+        ResetInboxButton.IsEnabled = !string.Equals(hub.Inbox, AppSettings.DefaultInbox, StringComparison.OrdinalIgnoreCase);
+
         UpdateLocalIpSummary();
+        UpdateReceiverStatus();
         UpdateFirewallStatus();
+        UpdatePreferenceLabels();
         UpdateIntegrationStatus();
         RefreshQueue();
         RefreshReceived();
@@ -188,6 +239,41 @@ public partial class RelayWindow : Window
         }
     }
 
+    void UpdateLocalIpSummary()
+    {
+        var ips = GetLocalIpv4Addresses();
+        primaryIp = ips.FirstOrDefault();
+        LocalIpText.Text = ips.Length > 0 ? $"{string.Join(", ", ips)}  (port {Hub.Port})" : "No local IPv4 network detected";
+        CopyIpButton.IsEnabled = primaryIp != null;
+    }
+
+    void UpdateReceiverStatus()
+    {
+        var running = receiverController.IsRunning;
+        ReceiverStatusText.Text = running ? $"Listening on TCP {Hub.Port}." : "Paused. Incoming transfers and pairing are stopped.";
+        ToggleReceiverButton.Content = running ? "Pause" : "Resume";
+        StatusDot.Fill = (SolidColorBrush)FindResource(hub.Paired && running ? "AccentSignalBrush" : "ControlBorderBrush");
+        StatusText.Text = !running ? "Paused" : hub.Paired ? "Paired" : "Not paired";
+    }
+
+    void UpdatePreferenceLabels()
+    {
+        ShowImmediateStatusText.Text = settings.ShowReceivedImmediately
+            ? "On. Explorer opens and highlights each received file as soon as it arrives."
+            : "Off. Open Explorer highlighting each received file as soon as it arrives.";
+        ToggleShowImmediateButton.Content = settings.ShowReceivedImmediately ? "Turn off" : "Turn on";
+
+        AutoCopyStatusText.Text = settings.AutoCopyReceivedText
+            ? "On. Received .txt files under 1 MB are copied to your clipboard automatically."
+            : "Off. Automatically copy received .txt files to your Windows clipboard.";
+        ToggleAutoCopyButton.Content = settings.AutoCopyReceivedText ? "Turn off" : "Turn on";
+
+        NotificationsStatusText.Text = settings.NotificationsEnabled
+            ? "On. Show a tray notification when a file arrives from iPhone."
+            : "Off. Tray notifications for incoming files are muted.";
+        ToggleNotificationsButton.Content = settings.NotificationsEnabled ? "Turn off" : "Turn on";
+    }
+
     void UpdateFirewallStatus()
     {
         try
@@ -220,14 +306,6 @@ public partial class RelayWindow : Window
     {
         await LanFirewall.OfferAccess(automatic: false);
         UpdateFirewallStatus();
-    }
-
-    void UpdateLocalIpSummary()
-    {
-        var ips = GetLocalIpv4Addresses();
-        primaryIp = ips.FirstOrDefault();
-        LocalIpText.Text = ips.Length > 0 ? $"{string.Join(", ", ips)}  (port {Hub.Port})" : "No local IPv4 network detected";
-        CopyIpButton.IsEnabled = primaryIp != null;
     }
 
     void EnsureAddressesLoaded()
@@ -319,6 +397,7 @@ public partial class RelayWindow : Window
     {
         var items = hub.ListPending();
         QueueHeading.Text = items.Length > 0 ? $"Waiting for iPhone ({items.Length})" : "Waiting for iPhone";
+        ClearQueueButton.Visibility = items.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
         QueueEmptyText.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         QueueList.ItemsSource = items.Select(i => new QueueRow(i.Id, i.Name, $"{FormatSize(i.Size)} · {FormatKind(i.Kind, i.Name)}")).ToArray();
     }
@@ -330,32 +409,83 @@ public partial class RelayWindow : Window
             var files = new DirectoryInfo(hub.Inbox)
                 .GetFiles()
                 .OrderByDescending(f => f.LastWriteTimeUtc)
-                .Take(30)
+                .Take(50)
                 .ToArray();
 
             ReceivedHeading.Text = files.Length > 0 ? $"Received from iPhone ({files.Length})" : "Received from iPhone";
-            ReceivedEmptyText.Visibility = files.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            ReceivedSearchBar.Visibility = files.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             var hasText = files.Any(f => f.Extension.Equals(".txt", StringComparison.OrdinalIgnoreCase) && f.Length <= 1024 * 1024);
             CopyLatestTextButton.IsEnabled = hasText;
 
-            ReceivedList.ItemsSource = files.Select(f =>
+            allReceived = files.Select(f =>
             {
                 var isText = f.Extension.Equals(".txt", StringComparison.OrdinalIgnoreCase) && f.Length <= 1024 * 1024;
+                string? link = isText ? TryExtractSingleUrl(f.FullName) : null;
+                var meta = link != null
+                    ? $"{FormatSize(f.Length)} · {f.LastWriteTime:g} · {new Uri(link).Host}"
+                    : $"{FormatSize(f.Length)} · {f.LastWriteTime:g}";
                 return new ReceivedRow(
                     f.FullName,
                     f.Name,
-                    $"{FormatSize(f.Length)} · {f.LastWriteTime:g}",
-                    isText ? Visibility.Visible : Visibility.Collapsed
+                    meta,
+                    isText ? Visibility.Visible : Visibility.Collapsed,
+                    link,
+                    link != null ? Visibility.Visible : Visibility.Collapsed
                 );
             }).ToArray();
         }
         catch
         {
-            ReceivedList.ItemsSource = Array.Empty<ReceivedRow>();
-            ReceivedEmptyText.Visibility = Visibility.Visible;
+            allReceived = [];
+            ReceivedSearchBar.Visibility = Visibility.Collapsed;
             CopyLatestTextButton.IsEnabled = false;
         }
+        ApplyReceivedFilter();
     }
+
+    void ApplyReceivedFilter()
+    {
+        var query = ReceivedSearchBox.Text.Trim();
+        ReceivedSearchPlaceholder.Visibility = string.IsNullOrEmpty(ReceivedSearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        ClearSearchButton.Visibility = string.IsNullOrEmpty(query) ? Visibility.Collapsed : Visibility.Visible;
+
+        var filtered = string.IsNullOrEmpty(query)
+            ? allReceived
+            : allReceived.Where(r => r.Name.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+        ReceivedList.ItemsSource = filtered;
+        if (allReceived.Length == 0)
+        {
+            ReceivedEmptyText.Text = "No files received yet. Share photos, links, or files from Relay on your iPhone.";
+            ReceivedEmptyText.Visibility = Visibility.Visible;
+        }
+        else if (filtered.Length == 0)
+        {
+            ReceivedEmptyText.Text = $"No received files match \"{query}\".";
+            ReceivedEmptyText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ReceivedEmptyText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    static string? TryExtractSingleUrl(string path)
+    {
+        try
+        {
+            var text = File.ReadAllText(path).Trim();
+            if (text.Length is 0 or > 2048 || text.Any(char.IsWhiteSpace)) return null;
+            if (Uri.TryCreate(text, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+                return uri.AbsoluteUri;
+        }
+        catch { }
+        return null;
+    }
+
+    void ReceivedSearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyReceivedFilter();
+    void ClearSearch_Click(object sender, RoutedEventArgs e) => ReceivedSearchBox.Text = "";
 
     async Task EnqueuePathsAsync(string[] paths)
     {
@@ -388,6 +518,92 @@ public partial class RelayWindow : Window
         }
     }
 
+    async Task SendSmartClipboardAsync()
+    {
+        if (busy) return;
+        if (!hub.Paired)
+        {
+            ShowBanner("Pair your iPhone before sending from clipboard.", isError: true);
+            return;
+        }
+
+        if (System.Windows.Clipboard.ContainsFileDropList())
+        {
+            var files = System.Windows.Clipboard.GetFileDropList();
+            var paths = new string[files.Count];
+            files.CopyTo(paths, 0);
+            await EnqueuePathsAsync(paths);
+            return;
+        }
+
+        if (System.Windows.Clipboard.ContainsImage())
+        {
+            var image = System.Windows.Clipboard.GetImage();
+            if (image != null)
+            {
+                var name = $"Screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png";
+                var tempDir = Directory.CreateTempSubdirectory("RelayShot");
+                var path = Path.Combine(tempDir.FullName, name);
+                try
+                {
+                    using (var fs = File.Create(path))
+                    {
+                        var encoder = new PngBitmapEncoder();
+                        encoder.Frames.Add(BitmapFrame.Create(image));
+                        encoder.Save(fs);
+                    }
+                    SetBusy(true);
+                    await Task.Run(() => hub.Enqueue(path, "file"));
+                    ShowBanner($"Queued screenshot ({name}) for iPhone.", isError: false);
+                }
+                catch (Exception ex)
+                {
+                    ShowBanner(ex.Message, isError: true);
+                }
+                finally
+                {
+                    SetBusy(false);
+                    try { tempDir.Delete(true); } catch { }
+                    RefreshQueue();
+                }
+                return;
+            }
+        }
+
+        if (System.Windows.Clipboard.ContainsText())
+        {
+            var text = System.Windows.Clipboard.GetText();
+            SetBusy(true);
+            try
+            {
+                await Task.Run(() =>
+                {
+                    var tempText = Directory.CreateTempSubdirectory("RelayText");
+                    var path = Path.Combine(tempText.FullName, "Clipboard.txt");
+                    try
+                    {
+                        File.WriteAllText(path, text);
+                        hub.Enqueue(path, "text");
+                    }
+                    finally { tempText.Delete(true); }
+                });
+                ShowBanner("Queued clipboard text for iPhone.", isError: false);
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(ex.Message, isError: true);
+            }
+            finally
+            {
+                SetBusy(false);
+                RefreshQueue();
+            }
+            return;
+        }
+
+        ShowBanner("Copy files, a screenshot, or text first.", isError: true);
+    }
+
     void SetBusy(bool value)
     {
         busy = value;
@@ -404,10 +620,7 @@ public partial class RelayWindow : Window
         BannerBorder.Visibility = Visibility.Visible;
     }
 
-    void DismissBanner_Click(object sender, RoutedEventArgs e)
-    {
-        BannerBorder.Visibility = Visibility.Collapsed;
-    }
+    void DismissBanner_Click(object sender, RoutedEventArgs e) => BannerBorder.Visibility = Visibility.Collapsed;
 
     async void SendFiles_Click(object sender, RoutedEventArgs e)
     {
@@ -423,46 +636,7 @@ public partial class RelayWindow : Window
             await EnqueuePathsAsync([dialog.SelectedPath]);
     }
 
-    async void SendClipboard_Click(object sender, RoutedEventArgs e)
-    {
-        if (!hub.Paired)
-        {
-            ShowBanner("Pair your iPhone before sending clipboard text.", isError: true);
-            return;
-        }
-        if (!System.Windows.Clipboard.ContainsText())
-        {
-            ShowBanner("Copy text or a link first.", isError: true);
-            return;
-        }
-
-        var text = System.Windows.Clipboard.GetText();
-        SetBusy(true);
-        try
-        {
-            await Task.Run(() =>
-            {
-                var tempText = Directory.CreateTempSubdirectory("RelayText");
-                var path = Path.Combine(tempText.FullName, "Clipboard.txt");
-                try
-                {
-                    File.WriteAllText(path, text);
-                    hub.Enqueue(path, "text");
-                }
-                finally { tempText.Delete(true); }
-            });
-            ShowBanner("Queued clipboard text for iPhone.", isError: false);
-        }
-        catch (Exception ex)
-        {
-            ShowBanner(ex.Message, isError: true);
-        }
-        finally
-        {
-            SetBusy(false);
-            RefreshQueue();
-        }
-    }
+    async void SendClipboard_Click(object sender, RoutedEventArgs e) => await SendSmartClipboardAsync();
 
     void RemoveQueued_Click(object sender, RoutedEventArgs e)
     {
@@ -471,6 +645,13 @@ public partial class RelayWindow : Window
             hub.RemovePending(id);
             RefreshQueue();
         }
+    }
+
+    void ClearQueue_Click(object sender, RoutedEventArgs e)
+    {
+        var removed = hub.ClearPending();
+        if (removed > 0) ShowBanner($"Cleared {removed} queued items.", isError: false);
+        RefreshQueue();
     }
 
     void CopyLatestText_Click(object sender, RoutedEventArgs e)
@@ -486,9 +667,15 @@ public partial class RelayWindow : Window
             System.Windows.Clipboard.SetText(File.ReadAllText(file.FullName));
             ShowBanner($"Copied {file.Name} to clipboard.", isError: false);
         }
-        catch (Exception ex)
+        catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
+    }
+
+    void OpenReceivedLink_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string url })
         {
-            ShowBanner(ex.Message, isError: true);
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
         }
     }
 
@@ -501,10 +688,7 @@ public partial class RelayWindow : Window
                 System.Windows.Clipboard.SetText(File.ReadAllText(path));
                 ShowBanner($"Copied {Path.GetFileName(path)} to clipboard.", isError: false);
             }
-            catch (Exception ex)
-            {
-                ShowBanner(ex.Message, isError: true);
-            }
+            catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
         }
     }
 
@@ -517,10 +701,108 @@ public partial class RelayWindow : Window
         }
     }
 
+    void RevealReceivedFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string path })
+        {
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
+            catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
+        }
+    }
+
+    void DeleteReceivedFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string path })
+        {
+            try
+            {
+                FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+                ShowBanner($"Moved {Path.GetFileName(path)} to Recycle Bin.", isError: false);
+                RefreshReceived();
+            }
+            catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
+        }
+    }
+
     void OpenInbox_Click(object sender, RoutedEventArgs e)
     {
         try { Process.Start(new ProcessStartInfo(hub.Inbox) { UseShellExecute = true }); }
         catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
+    }
+
+    void ChangeInbox_Click(object sender, RoutedEventArgs e)
+    {
+        using var dialog = new System.Windows.Forms.FolderBrowserDialog
+        {
+            Description = "Choose where received iPhone files are saved",
+            InitialDirectory = hub.Inbox
+        };
+        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+        try
+        {
+            hub.SetInbox(dialog.SelectedPath);
+            settings.InboxFolder = hub.Inbox;
+            settings.Save(hub.Root);
+            ResetInboxWatcher();
+            RefreshAll();
+            ShowBanner($"Output folder changed to {hub.Inbox}.", isError: false);
+        }
+        catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
+    }
+
+    void ResetInbox_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            hub.SetInbox(AppSettings.DefaultInbox);
+            settings.InboxFolder = null;
+            settings.Save(hub.Root);
+            ResetInboxWatcher();
+            RefreshAll();
+            ShowBanner($"Output folder reset to {hub.Inbox}.", isError: false);
+        }
+        catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
+    }
+
+    void ToggleShowImmediate_Click(object sender, RoutedEventArgs e)
+    {
+        settings.ShowReceivedImmediately = !settings.ShowReceivedImmediately;
+        settings.Save(hub.Root);
+        UpdatePreferenceLabels();
+    }
+
+    void ToggleAutoCopy_Click(object sender, RoutedEventArgs e)
+    {
+        settings.AutoCopyReceivedText = !settings.AutoCopyReceivedText;
+        settings.Save(hub.Root);
+        UpdatePreferenceLabels();
+    }
+
+    void ToggleNotifications_Click(object sender, RoutedEventArgs e)
+    {
+        settings.NotificationsEnabled = !settings.NotificationsEnabled;
+        settings.Save(hub.Root);
+        UpdatePreferenceLabels();
+    }
+
+    void ToggleReceiver_Click(object sender, RoutedEventArgs e)
+    {
+        if (receiverController.IsRunning)
+        {
+            receiverController.Stop();
+            ShowBanner("Receiver paused.", isError: false);
+        }
+        else
+        {
+            receiverController.Start();
+            ShowBanner($"Receiver listening on TCP {Hub.Port}.", isError: false);
+        }
+    }
+
+    void RestartReceiver_Click(object sender, RoutedEventArgs e)
+    {
+        receiverController.Restart();
+        ShowBanner($"Receiver restarted on TCP {Hub.Port}.", isError: false);
     }
 
     void CopyIp_Click(object sender, RoutedEventArgs e)
@@ -561,10 +843,7 @@ public partial class RelayWindow : Window
             }
             UpdateIntegrationStatus();
         }
-        catch (Exception ex)
-        {
-            ShowBanner(ex.Message, isError: true);
-        }
+        catch (Exception ex) { ShowBanner(ex.Message, isError: true); }
     }
 
     void ForgetIphone_Click(object sender, RoutedEventArgs e)
@@ -584,10 +863,7 @@ public partial class RelayWindow : Window
         }
     }
 
-    void QuitRelay_Click(object sender, RoutedEventArgs e)
-    {
-        quitApp();
-    }
+    void QuitRelay_Click(object sender, RoutedEventArgs e) => quitApp();
 
     void Window_DragOver(object sender, System.Windows.DragEventArgs e)
     {
@@ -604,10 +880,7 @@ public partial class RelayWindow : Window
         e.Handled = true;
     }
 
-    void Window_DragLeave(object sender, System.Windows.DragEventArgs e)
-    {
-        ResetDropZoneStyle();
-    }
+    void Window_DragLeave(object sender, System.Windows.DragEventArgs e) => ResetDropZoneStyle();
 
     async void Window_Drop(object sender, System.Windows.DragEventArgs e)
     {
@@ -619,7 +892,7 @@ public partial class RelayWindow : Window
     void ResetDropZoneStyle()
     {
         DropZoneBorder.BorderBrush = (SolidColorBrush)FindResource("HairlineBrush");
-        DropHintText.Text = "Drop files or folders anywhere on this window, or choose below. Folders are compressed as ZIP.";
+        DropHintText.Text = "Drop files or folders anywhere here, or press Ctrl+V to send copied files, screenshots, or text.";
     }
 
     static string FormatSize(long bytes)

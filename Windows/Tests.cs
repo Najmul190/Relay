@@ -69,6 +69,7 @@ static class Tests
             catch(InvalidOperationException) {}
         }
         Check(!Directory.EnumerateFiles(hub.Queue).Any());
+        Check((await client.GetStringAsync("/health"))=="ok");
         hub.Enqueue(file);
         Check(hub.Pending()==1);
         Check(hub.ListPending().Length==1);
@@ -78,6 +79,14 @@ static class Tests
         client.DefaultRequestHeaders.Range=null;
         Check(hub.RemovePending(item.Id));
         Check(hub.Pending()==0);
+        hub.Enqueue(file);
+        hub.Enqueue(file);
+        Check(hub.ClearPending()==2);
+        Check(hub.Pending()==0);
+        var altInbox=Path.Combine(root.FullName,"alt-inbox");
+        hub.SetInbox(altInbox);
+        Check(hub.Inbox==Path.GetFullPath(altInbox));
+        hub.SetInbox(Path.Combine(root.FullName,"inbox"));
         hub.Enqueue(file);
         Check(hub.Pending()==1);
         hub.Forget();

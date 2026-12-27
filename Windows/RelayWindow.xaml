@@ -2,10 +2,10 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Relay"
-        Width="540"
-        Height="680"
-        MinWidth="420"
-        MinHeight="500"
+        Width="560"
+        Height="700"
+        MinWidth="440"
+        MinHeight="520"
         WindowStartupLocation="CenterScreen"
         Background="#0E0F10"
         Foreground="#F2F4F3"
@@ -17,7 +17,7 @@
         DragOver="Window_DragOver"
         DragLeave="Window_DragLeave"
         Drop="Window_Drop"
-        KeyDown="Window_KeyDown"
+        PreviewKeyDown="Window_PreviewKeyDown"
         Closing="Window_Closing">
     <Window.Resources>
         <SolidColorBrush x:Key="CanvasBg" Color="#0E0F10" />
@@ -134,6 +134,11 @@
             <Setter Property="BorderBrush" Value="{StaticResource HairlineBrush}" />
         </Style>
 
+        <Style x:Key="AccentRowButton" TargetType="Button" BasedOn="{StaticResource QuietRowButton}">
+            <Setter Property="Foreground" Value="{StaticResource AccentSignalBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+        </Style>
+
         <Style x:Key="DestructiveButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
             <Setter Property="Foreground" Value="{StaticResource DestructiveTextBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource DestructiveBorderBrush}" />
@@ -187,6 +192,35 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBg}" />
                                 <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkTextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{StaticResource CanvasBg}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryTextBrush}" />
+            <Setter Property="CaretBrush" Value="{StaticResource PrimaryTextBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource ControlBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentSignalBrush}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -510,7 +544,7 @@
                                        FontWeight="SemiBold"
                                        Foreground="{StaticResource PrimaryTextBrush}" />
                             <TextBlock x:Name="DropHintText"
-                                       Text="Drop files or folders anywhere on this window, or choose below. Folders are compressed as ZIP."
+                                       Text="Drop files or folders anywhere here, or press Ctrl+V to send copied files, screenshots, or text."
                                        Margin="0,5,0,16"
                                        TextWrapping="Wrap"
                                        FontSize="12.5"
@@ -547,6 +581,12 @@
                                    FontWeight="SemiBold"
                                    Foreground="{StaticResource PrimaryTextBrush}"
                                    VerticalAlignment="Center" />
+                        <Button x:Name="ClearQueueButton"
+                                Grid.Column="1"
+                                Content="Clear queue"
+                                Visibility="Collapsed"
+                                Style="{StaticResource QuietRowButton}"
+                                Click="ClearQueue_Click" />
                     </Grid>
                     <Border Background="{StaticResource SurfaceBg}"
                             BorderBrush="{StaticResource HairlineBrush}"
@@ -618,6 +658,33 @@
                                 Style="{StaticResource QuietRowButton}"
                                 Click="OpenInbox_Click" />
                     </Grid>
+
+                    <!-- Filter bar (visible when files exist) -->
+                    <Grid x:Name="ReceivedSearchBar" Visibility="Collapsed" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid>
+                            <TextBox x:Name="ReceivedSearchBox"
+                                     Style="{StaticResource DarkTextBox}"
+                                     TextChanged="ReceivedSearchBox_TextChanged" />
+                            <TextBlock x:Name="ReceivedSearchPlaceholder"
+                                       Text="Filter received files by name..."
+                                       Margin="12,0,0,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource MutedTextBrush}"
+                                       IsHitTestVisible="False" />
+                        </Grid>
+                        <Button x:Name="ClearSearchButton"
+                                Grid.Column="1"
+                                Content="Clear"
+                                Visibility="Collapsed"
+                                Style="{StaticResource QuietRowButton}"
+                                Margin="8,0,0,0"
+                                Click="ClearSearch_Click" />
+                    </Grid>
+
                     <Border Background="{StaticResource SurfaceBg}"
                             BorderBrush="{StaticResource HairlineBrush}"
                             BorderThickness="1"
@@ -635,37 +702,46 @@
                                         <Border BorderBrush="{StaticResource HairlineBrush}"
                                                 BorderThickness="0,0,0,1"
                                                 Padding="14,10">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
-                                                    <TextBlock Text="{Binding Name}"
-                                                               Foreground="{StaticResource PrimaryTextBrush}"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               FontWeight="Medium" />
-                                                    <TextBlock Text="{Binding Meta}"
-                                                               Foreground="{StaticResource MutedTextBrush}"
-                                                               FontSize="12"
-                                                               Margin="0,2,0,0" />
-                                                </StackPanel>
-                                                <Button Grid.Column="1"
-                                                        Content="Copy"
-                                                        Tag="{Binding FullPath}"
-                                                        Visibility="{Binding CopyVisibility}"
-                                                        Style="{StaticResource QuietRowButton}"
-                                                        Margin="0,0,6,0"
-                                                        VerticalAlignment="Center"
-                                                        Click="CopyReceivedFile_Click" />
-                                                <Button Grid.Column="2"
-                                                        Content="Open"
-                                                        Tag="{Binding FullPath}"
-                                                        Style="{StaticResource QuietRowButton}"
-                                                        VerticalAlignment="Center"
-                                                        Click="OpenReceivedFile_Click" />
-                                            </Grid>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Name}"
+                                                           Foreground="{StaticResource PrimaryTextBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           FontWeight="Medium" />
+                                                <TextBlock Text="{Binding Meta}"
+                                                           Foreground="{StaticResource MutedTextBrush}"
+                                                           FontSize="12"
+                                                           Margin="0,2,0,8" />
+                                                <WrapPanel>
+                                                    <Button Content="Open link"
+                                                            Tag="{Binding LinkUrl}"
+                                                            ToolTip="{Binding LinkUrl}"
+                                                            Visibility="{Binding LinkVisibility}"
+                                                            Style="{StaticResource AccentRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="OpenReceivedLink_Click" />
+                                                    <Button Content="Copy"
+                                                            Tag="{Binding FullPath}"
+                                                            Visibility="{Binding CopyVisibility}"
+                                                            Style="{StaticResource QuietRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="CopyReceivedFile_Click" />
+                                                    <Button Content="Open"
+                                                            Tag="{Binding FullPath}"
+                                                            Style="{StaticResource QuietRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="OpenReceivedFile_Click" />
+                                                    <Button Content="Reveal"
+                                                            Tag="{Binding FullPath}"
+                                                            Style="{StaticResource QuietRowButton}"
+                                                            Margin="0,0,6,4"
+                                                            Click="RevealReceivedFile_Click" />
+                                                    <Button Content="Delete"
+                                                            Tag="{Binding FullPath}"
+                                                            Style="{StaticResource QuietRowButton}"
+                                                            Margin="0,0,0,4"
+                                                            Click="DeleteReceivedFile_Click" />
+                                                </WrapPanel>
+                                            </StackPanel>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -681,6 +757,128 @@
                                FontWeight="SemiBold"
                                Foreground="{StaticResource PrimaryTextBrush}"
                                Margin="0,0,0,16" />
+
+                    <!-- Output folder -->
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="16"
+                            Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Received files folder"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource PrimaryTextBrush}" />
+                            <TextBlock x:Name="InboxPathText"
+                                       FontSize="12.5"
+                                       TextWrapping="Wrap"
+                                       Foreground="{StaticResource SecondaryTextBrush}"
+                                       Margin="0,4,0,12" />
+                            <WrapPanel>
+                                <Button Content="Change folder"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Margin="0,0,8,4"
+                                        Click="ChangeInbox_Click" />
+                                <Button x:Name="ResetInboxButton"
+                                        Content="Reset to default"
+                                        Style="{StaticResource QuietRowButton}"
+                                        Margin="0,0,8,4"
+                                        Click="ResetInbox_Click" />
+                                <Button Content="Open folder"
+                                        Style="{StaticResource QuietRowButton}"
+                                        Margin="0,0,0,4"
+                                        Click="OpenInbox_Click" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Arrival preferences -->
+                    <Border Background="{StaticResource SurfaceBg}"
+                            BorderBrush="{StaticResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="16"
+                            Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="When a file arrives"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource PrimaryTextBrush}"
+                                       Margin="0,0,0,12" />
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="Show file immediately in Explorer"
+                                               Foreground="{StaticResource PrimaryTextBrush}" />
+                                    <TextBlock x:Name="ShowImmediateStatusText"
+                                               Text="Off. Open Explorer highlighting each received file as soon as it arrives."
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button x:Name="ToggleShowImmediateButton"
+                                        Grid.Column="1"
+                                        Content="Turn on"
+                                        Style="{StaticResource QuietRowButton}"
+                                        VerticalAlignment="Center"
+                                        Click="ToggleShowImmediate_Click" />
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,12" />
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="Auto-copy received text"
+                                               Foreground="{StaticResource PrimaryTextBrush}" />
+                                    <TextBlock x:Name="AutoCopyStatusText"
+                                               Text="Off. Automatically copy received .txt files to your Windows clipboard."
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button x:Name="ToggleAutoCopyButton"
+                                        Grid.Column="1"
+                                        Content="Turn on"
+                                        Style="{StaticResource QuietRowButton}"
+                                        VerticalAlignment="Center"
+                                        Click="ToggleAutoCopy_Click" />
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,12" />
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="Desktop notifications"
+                                               Foreground="{StaticResource PrimaryTextBrush}" />
+                                    <TextBlock x:Name="NotificationsStatusText"
+                                               Text="On. Show a tray notification when a file arrives from iPhone."
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource SecondaryTextBrush}"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button x:Name="ToggleNotificationsButton"
+                                        Grid.Column="1"
+                                        Content="Turn off"
+                                        Style="{StaticResource QuietRowButton}"
+                                        VerticalAlignment="Center"
+                                        Click="ToggleNotifications_Click" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
 
                     <!-- Windows integration -->
                     <Border Background="{StaticResource SurfaceBg}"
@@ -714,7 +912,7 @@
                         </Grid>
                     </Border>
 
-                    <!-- Network & storage -->
+                    <!-- Network & receiver -->
                     <Border Background="{StaticResource SurfaceBg}"
                             BorderBrush="{StaticResource HairlineBrush}"
                             BorderThickness="1"
@@ -725,7 +923,38 @@
                             <TextBlock Text="Local receiver"
                                        FontWeight="SemiBold"
                                        Foreground="{StaticResource PrimaryTextBrush}" />
+
                             <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="Receiver status"
+                                               FontSize="12"
+                                               Foreground="{StaticResource MutedTextBrush}" />
+                                    <TextBlock x:Name="ReceiverStatusText"
+                                               Text="Listening on TCP 48731"
+                                               FontSize="12.5"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource PrimaryTextBrush}"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="ToggleReceiverButton"
+                                            Content="Pause"
+                                            Style="{StaticResource QuietRowButton}"
+                                            Margin="0,0,6,0"
+                                            Click="ToggleReceiver_Click" />
+                                    <Button Content="Restart"
+                                            Style="{StaticResource QuietRowButton}"
+                                            Click="RestartReceiver_Click" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,12" />
+
+                            <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
@@ -749,7 +978,9 @@
                                         VerticalAlignment="Center"
                                         Click="CopyIp_Click" />
                             </Grid>
+
                             <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,12" />
+
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -772,28 +1003,6 @@
                                         Style="{StaticResource QuietRowButton}"
                                         VerticalAlignment="Center"
                                         Click="AllowFirewall_Click" />
-                            </Grid>
-                            <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,12" />
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Margin="0,0,12,0">
-                                    <TextBlock Text="Received files folder"
-                                               FontSize="12"
-                                               Foreground="{StaticResource MutedTextBrush}" />
-                                    <TextBlock x:Name="InboxPathText"
-                                               FontSize="12.5"
-                                               TextWrapping="Wrap"
-                                               Foreground="{StaticResource SecondaryTextBrush}"
-                                               Margin="0,2,0,0" />
-                                </StackPanel>
-                                <Button Grid.Column="1"
-                                        Content="Open folder"
-                                        Style="{StaticResource QuietRowButton}"
-                                        VerticalAlignment="Center"
-                                        Click="OpenInbox_Click" />
                             </Grid>
                         </StackPanel>
                     </Border>

@@ -17,15 +17,19 @@ struct ReceivedFile: Identifiable, Hashable {
     let name: String
     let size: Int64
     let date: Date
+    let linkURL: URL?
     var id: URL { url }
     var isText: Bool { url.pathExtension.lowercased() == "txt" }
 }
 
 struct Home: View {
     @Environment(\.scenePhase) var phase
+    @Environment(\.openURL) private var openURL
     @State private var host = (try? Peer.load().host) ?? ""
     @State private var scanning = false
     @State private var showingSettings = false
+    @State private var confirmingClearAll = false
+    @State private var searchQuery = ""
     enum Picker: String, Identifiable {
         case files, photos
         var id: String { rawValue }
@@ -40,6 +44,25 @@ struct Home: View {
     var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     var isPaired: Bool { !host.isEmpty }
 
+    var filteredFiles: [ReceivedFile] {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty { return files }
+        return files.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    static func extractSingleURL(from url: URL, size: Int64) -> URL? {
+        guard url.pathExtension.lowercased() == "txt", size > 0, size <= 256 * 1024 else { return nil }
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 2048,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let parsed = URL(string: trimmed),
+              let scheme = parsed.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              parsed.host != nil else { return nil }
+        return parsed
+    }
+
     func refresh() {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: docs,
@@ -48,11 +71,13 @@ struct Home: View {
         )) ?? []
         files = urls.compactMap { url in
             let values = try? url.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+            let size = Int64(values?.fileSize ?? 0)
             return ReceivedFile(
                 url: url,
                 name: url.lastPathComponent,
-                size: Int64(values?.fileSize ?? 0),
-                date: values?.creationDate ?? .distantPast
+                size: size,
+                date: values?.creationDate ?? .distantPast,
+                linkURL: Self.extractSingleURL(from: url, size: size)
             )
         }.sorted { $0.date > $1.date }
     }
@@ -159,6 +184,21 @@ struct Home: View {
         }
     }
 
+    func clearAllReceived() {
+        var removed = 0
+        for file in files {
+            if (try? FileManager.default.removeItem(at: file.url)) != nil {
+                removed += 1
+            }
+        }
+        searchQuery = ""
+        refresh()
+        if removed > 0 {
+            statusText = "Removed \(removed) received files."
+            isError = false
+        }
+    }
+
     var body: some View {
         ZStack {
             RelayTheme.canvas.ignoresSafeArea()
@@ -196,6 +236,14 @@ struct Home: View {
                 refresh()
                 if isPaired { collect(silentIfEmpty: true) }
             }
+        }
+        .confirmationDialog(
+            "Delete all \(files.count) received files from Relay?",
+            isPresented: $confirmingClearAll,
+            titleVisibility: .visible
+        ) {
+            Button("Delete all", role: .destructive) { clearAllReceived() }
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $scanning) {
             ScannerSheet(
@@ -462,11 +510,22 @@ struct Home: View {
 
     private var receivedSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 12) {
                 Text(files.isEmpty ? "Received" : "Received (\(files.count))")
                     .font(.headline)
                     .foregroundStyle(RelayTheme.primaryText)
                 Spacer()
+                if files.count > 1 {
+                    Button {
+                        confirmingClearAll = true
+                    } label: {
+                        Text("Clear all")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(RelayTheme.mutedText)
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(busy)
+                }
                 Button {
                     collect()
                 } label: {
@@ -479,6 +538,37 @@ struct Home: View {
                     .frame(minHeight: 44)
                 }
                 .disabled(busy)
+            }
+
+            if files.count > 1 {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline)
+                        .foregroundStyle(RelayTheme.mutedText)
+                    TextField("Filter received files", text: $searchQuery)
+                        .font(.subheadline)
+                        .foregroundStyle(RelayTheme.primaryText)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(RelayTheme.mutedText)
+                                .frame(width: 32, height: 32)
+                        }
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(RelayTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(RelayTheme.hairline, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
             if files.isEmpty {
@@ -499,11 +589,28 @@ struct Home: View {
                         .stroke(RelayTheme.hairline, lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 14))
+            } else if filteredFiles.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No files match \"\(searchQuery)\"")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(RelayTheme.primaryText)
+                    Text("Clear the filter to see all \(files.count) received files.")
+                        .font(.footnote)
+                        .foregroundStyle(RelayTheme.mutedText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(RelayTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(RelayTheme.hairline, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14))
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+                    ForEach(Array(filteredFiles.enumerated()), id: \.element.id) { index, file in
                         receivedRow(file)
-                        if index < files.count - 1 {
+                        if index < filteredFiles.count - 1 {
                             Rectangle()
                                 .fill(RelayTheme.hairline)
                                 .frame(height: 1)
@@ -522,66 +629,102 @@ struct Home: View {
     }
 
     private func receivedRow(_ file: ReceivedFile) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: iconName(for: file.url))
-                .font(.system(size: 16))
-                .foregroundStyle(RelayTheme.secondaryText)
-                .frame(width: 24)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: file.linkURL != nil ? "link" : iconName(for: file.url))
+                    .font(.system(size: 16))
+                    .foregroundStyle(file.linkURL != nil ? RelayTheme.accentSignal : RelayTheme.secondaryText)
+                    .frame(width: 24)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(file.name)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(RelayTheme.primaryText)
-                    .lineLimit(1)
-                Text("\(formatBytes(file.size)) · \(file.date.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(RelayTheme.mutedText)
-            }
-
-            Spacer(minLength: 4)
-
-            if file.isText {
-                Button {
-                    do {
-                        UIPasteboard.general.string = try String(contentsOf: file.url, encoding: .utf8)
-                        statusText = "Copied \(file.name) to clipboard."
-                        isError = false
-                    } catch {
-                        statusText = error.localizedDescription
-                        isError = true
-                    }
-                } label: {
-                    Text("Copy")
-                        .font(.caption.weight(.semibold))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(file.name)
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(RelayTheme.primaryText)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 36)
-                        .background(RelayTheme.elevated)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(RelayTheme.hairline, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .lineLimit(1)
+                    if let linkHost = file.linkURL?.host {
+                        Text("\(formatBytes(file.size)) · \(linkHost)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(RelayTheme.mutedText)
+                            .lineLimit(1)
+                    } else {
+                        Text("\(formatBytes(file.size)) · \(file.date.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(RelayTheme.mutedText)
+                    }
                 }
+
+                Spacer(minLength: 4)
+
+                ShareLink(item: file.url) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(RelayTheme.secondaryText)
+                        .frame(width: 40, height: 40)
+                }
+                .accessibilityLabel("Export \(file.name)")
+
+                Button {
+                    deleteFile(file)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(RelayTheme.mutedText)
+                        .frame(width: 38, height: 40)
+                }
+                .accessibilityLabel("Delete \(file.name)")
             }
 
-            ShareLink(item: file.url) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(RelayTheme.secondaryText)
-                    .frame(width: 40, height: 40)
-            }
-            .accessibilityLabel("Export \(file.name)")
+            if file.isText || file.linkURL != nil {
+                HStack(spacing: 8) {
+                    if let link = file.linkURL {
+                        Button {
+                            openURL(link)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption2.weight(.semibold))
+                                Text("Open link")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(RelayTheme.accentSignal)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(RelayTheme.elevated)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(RelayTheme.accent, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
 
-            Button {
-                deleteFile(file)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(RelayTheme.mutedText)
-                    .frame(width: 38, height: 40)
+                    if file.isText {
+                        Button {
+                            do {
+                                UIPasteboard.general.string = try String(contentsOf: file.url, encoding: .utf8)
+                                statusText = "Copied \(file.name) to clipboard."
+                                isError = false
+                            } catch {
+                                statusText = error.localizedDescription
+                                isError = true
+                            }
+                        } label: {
+                            Text("Copy text")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(RelayTheme.primaryText)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 36)
+                                .background(RelayTheme.elevated)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(RelayTheme.hairline, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+                .padding(.leading, 36)
             }
-            .accessibilityLabel("Delete \(file.name)")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -609,8 +752,32 @@ struct SettingsSheet: View {
     let onRemoved: () -> Void
 
     @State private var draftHost: String = ""
-    @State private var errorMessage: String = ""
+    @State private var statusMessage: String = ""
+    @State private var statusIsError: Bool = false
+    @State private var testing = false
     @State private var confirmingRemove = false
+
+    func testConnection() {
+        guard !testing else { return }
+        testing = true
+        statusMessage = ""
+        statusIsError = false
+        let candidate = draftHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor in
+            defer { testing = false }
+            do {
+                var peer = try Peer.load()
+                peer.host = candidate
+                let client = try Transfer(peer)
+                try await client.ping()
+                statusMessage = "Connected to \(candidate):48731."
+                statusIsError = false
+            } catch {
+                statusMessage = error.localizedDescription
+                statusIsError = true
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -618,16 +785,16 @@ struct SettingsSheet: View {
                 RelayTheme.canvas.ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        if !errorMessage.isEmpty {
-                            Text(errorMessage)
+                        if !statusMessage.isEmpty {
+                            Text(statusMessage)
                                 .font(.footnote)
-                                .foregroundStyle(RelayTheme.destructive)
+                                .foregroundStyle(statusIsError ? RelayTheme.destructive : RelayTheme.accentSignal)
                                 .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RelayTheme.destructiveBg)
+                                .background(statusIsError ? RelayTheme.destructiveBg : RelayTheme.surface)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10)
-                                        .stroke(RelayTheme.destructiveBorder, lineWidth: 1)
+                                        .stroke(statusIsError ? RelayTheme.destructiveBorder : RelayTheme.accent, lineWidth: 1)
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
@@ -662,7 +829,8 @@ struct SettingsSheet: View {
                                     host = peer.host
                                     onSaved()
                                 } catch {
-                                    errorMessage = error.localizedDescription
+                                    statusMessage = error.localizedDescription
+                                    statusIsError = true
                                 }
                             } label: {
                                 Text("Save and check connection")
@@ -672,6 +840,30 @@ struct SettingsSheet: View {
                                     .background(RelayTheme.accent)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
                             }
+                            .disabled(testing)
+
+                            Button {
+                                testConnection()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if testing {
+                                        ProgressView()
+                                            .tint(RelayTheme.accentSignal)
+                                            .scaleEffect(0.85)
+                                    }
+                                    Text(testing ? "Testing…" : "Test connection")
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(RelayTheme.primaryText)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(RelayTheme.elevated)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(RelayTheme.controlBorder, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .disabled(testing)
                         }
                         .padding(16)
                         .background(RelayTheme.surface)
@@ -734,7 +926,8 @@ struct SettingsSheet: View {
                         host = ""
                         onRemoved()
                     } catch {
-                        errorMessage = error.localizedDescription
+                        statusMessage = error.localizedDescription
+                        statusIsError = true
                     }
                 }
                 Button("Cancel", role: .cancel) {}

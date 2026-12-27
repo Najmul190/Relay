@@ -9,7 +9,8 @@ record Item(Guid Id, string Name, long Size, string Kind);
 class Hub
 {
     public const int Port = 48731;
-    public readonly string Root, Inbox, Queue;
+    public readonly string Root, Queue;
+    public string Inbox { get; private set; }
     readonly string trust;
     public event Action<string>? Received;
     public event Action? StateChanged;
@@ -73,6 +74,33 @@ class Hub
             .Where(item => item != null)
             .Cast<Item>()
             .ToArray();
+    }
+    public void SetInbox(string folder)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        if (Inside(full, Root) || Inside(Root, full))
+            throw new InvalidOperationException("Choose an output folder separate from Relay's app data.");
+        var created = Directory.CreateDirectory(full).FullName;
+        lock (gate) Inbox = created;
+        StateChanged?.Invoke();
+    }
+    public int ClearPending()
+    {
+        int removed = 0;
+        lock (gate)
+        {
+            if (!Paired) return 0;
+            var owner = File.ReadAllText(trust);
+            foreach (var meta in Directory.EnumerateFiles(Queue, "*." + owner + ".json").ToArray())
+            {
+                var dataPath = meta[..^(owner.Length + 6)];
+                File.Delete(meta);
+                if (File.Exists(dataPath)) File.Delete(dataPath);
+                removed++;
+            }
+        }
+        if (removed > 0) StateChanged?.Invoke();
+        return removed;
     }
     public bool RemovePending(Guid id)
     {
@@ -204,6 +232,7 @@ class Hub
             StateChanged?.Invoke();
             return Results.Ok();
         });
+        app.MapGet("/health", () => Results.Text("ok"));
         app.MapGet("/queue",(HttpContext c) => Directory.GetFiles(Queue,"*."+c.Items["owner"]+".json")
             .Select(f=>JsonSerializer.Deserialize<Item>(File.ReadAllText(f))).ToArray());
         app.MapGet("/queue/{id:guid}",(Guid id,HttpContext c) => {

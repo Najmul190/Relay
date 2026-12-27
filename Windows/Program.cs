@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Threading;
 using System.Windows.Forms;
@@ -27,6 +28,54 @@ static class WindowsIntegration
         Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Directory\shell\Send to iPhone via Relay", false);
         Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\Send to iPhone via Relay", false);
     }
+}
+
+sealed class ReceiverController : IDisposable
+{
+    readonly Hub hub;
+    readonly Action<Exception> report;
+    readonly object gate = new();
+    Receiver? current;
+
+    public event Action? StateChanged;
+    public bool IsRunning { get { lock (gate) return current != null; } }
+
+    public ReceiverController(Hub hub, Action<Exception> report)
+    {
+        this.hub = hub;
+        this.report = report;
+        Start();
+    }
+
+    public void Start()
+    {
+        lock (gate)
+        {
+            if (current != null) return;
+            current = new Receiver(hub, false, report);
+        }
+        StateChanged?.Invoke();
+    }
+
+    public void Stop()
+    {
+        Receiver? old;
+        lock (gate)
+        {
+            old = current;
+            current = null;
+        }
+        old?.Dispose();
+        StateChanged?.Invoke();
+    }
+
+    public void Restart()
+    {
+        Stop();
+        Start();
+    }
+
+    public void Dispose() => Stop();
 }
 
 sealed class DarkTrayColorTable : ProfessionalColorTable
@@ -60,7 +109,6 @@ static class Program
     static void Start(string[] args)
     {
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Relay");
-        var inbox = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Relay");
         var warm = args is ["--measure-transfer"];
         var measure = warm || args is ["--measure-idle"];
         if (measure)
@@ -69,7 +117,8 @@ static class Program
             return;
         }
 
-        var hub = new Hub(root, inbox);
+        var settings = AppSettings.Load(root);
+        var hub = new Hub(root, settings.ResolveInbox());
         if (args.Length > 0 && args[0] != "--background")
         {
             foreach (var file in args) hub.Enqueue(file);
@@ -92,7 +141,7 @@ static class Program
         }
 
         using var wakeSignal = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
-        using var receiver = new Receiver(hub, false, ex => System.Windows.Forms.MessageBox.Show(ex.Message, "Relay failed to start"));
+        using var receiverController = new ReceiverController(hub, ex => System.Windows.Forms.MessageBox.Show(ex.Message, "Relay failed to start"));
 
         var wpfApp = new WpfApp { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
         RelayWindow? window = null;
@@ -111,7 +160,7 @@ static class Program
         {
             wpfApp.Dispatcher.BeginInvoke(() =>
             {
-                window ??= new RelayWindow(hub, Quit);
+                window ??= new RelayWindow(hub, settings, receiverController, Quit);
                 window.ShowAndFocus();
             });
         }
@@ -132,19 +181,50 @@ static class Program
         tray.ContextMenuStrip = menu;
 
         hub.Received += name => wpfApp.Dispatcher.BeginInvoke(() =>
-            tray.ShowBalloonTip(2500, "Saved to Downloads · Relay", name, ToolTipIcon.Info));
-        tray.BalloonTipClicked += (_, _) => Process.Start(new ProcessStartInfo(inbox) { UseShellExecute = true });
+        {
+            var fullPath = Path.Combine(hub.Inbox, name);
+            if (settings.AutoCopyReceivedText && window == null &&
+                name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && File.Exists(fullPath))
+            {
+                try
+                {
+                    if (new FileInfo(fullPath).Length <= 1024 * 1024)
+                        System.Windows.Clipboard.SetText(File.ReadAllText(fullPath));
+                }
+                catch { }
+            }
+            if (settings.ShowReceivedImmediately && File.Exists(fullPath))
+            {
+                try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{fullPath}\"") { UseShellExecute = true }); }
+                catch { }
+            }
+            if (settings.NotificationsEnabled)
+            {
+                tray.ShowBalloonTip(2500, "Saved to Relay", name, ToolTipIcon.Info);
+            }
+        });
+        tray.BalloonTipClicked += (_, _) => Process.Start(new ProcessStartInfo(hub.Inbox) { UseShellExecute = true });
 
         var status = menu.Items.Add("Relay");
         status.Enabled = false;
         status.ForeColor = Color.FromArgb(161, 168, 165);
+        var pauseItem = new ToolStripMenuItem("Pause receiver");
+        pauseItem.Click += (_, _) =>
+        {
+            if (receiverController.IsRunning) receiverController.Stop();
+            else receiverController.Start();
+        };
+
         menu.Opening += (_, _) =>
         {
-            status.Text = hub.Paired ? $"iPhone paired · {hub.Pending()} pending" : "Ready to pair";
+            status.Text = !receiverController.IsRunning
+                ? "Receiver paused"
+                : hub.Paired ? $"iPhone paired · {hub.Pending()} pending" : "Ready to pair";
+            pauseItem.Text = receiverController.IsRunning ? "Pause receiver" : "Resume receiver";
         };
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open Relay", null, (_, _) => OpenWindow());
-        menu.Items.Add("Open received files", null, (_, _) => Process.Start(new ProcessStartInfo(inbox) { UseShellExecute = true }));
+        menu.Items.Add("Open received files", null, (_, _) => Process.Start(new ProcessStartInfo(hub.Inbox) { UseShellExecute = true }));
         menu.Items.Add("Send files…", null, async (_, _) =>
         {
             using var dialog = new System.Windows.Forms.OpenFileDialog { Multiselect = true };
@@ -155,22 +235,47 @@ static class Program
                     catch (Exception ex) { System.Windows.Forms.MessageBox.Show(ex.Message, "Relay"); }
                 });
         });
-        menu.Items.Add("Send clipboard text", null, (_, _) =>
+        menu.Items.Add("Send clipboard", null, (_, _) =>
         {
             try
             {
-                if (!System.Windows.Forms.Clipboard.ContainsText()) throw new Exception("Copy text or a link first.");
-                var tempText = Directory.CreateTempSubdirectory("RelayText");
-                var path = Path.Combine(tempText.FullName, "Clipboard.txt");
-                try
+                if (System.Windows.Forms.Clipboard.ContainsFileDropList())
                 {
-                    File.WriteAllText(path, System.Windows.Forms.Clipboard.GetText());
-                    hub.Enqueue(path, "text");
+                    foreach (string? path in System.Windows.Forms.Clipboard.GetFileDropList())
+                        if (path != null) hub.Enqueue(path);
                 }
-                finally { tempText.Delete(true); }
+                else if (System.Windows.Forms.Clipboard.ContainsImage())
+                {
+                    using var img = System.Windows.Forms.Clipboard.GetImage();
+                    if (img == null) throw new Exception("Clipboard image could not be read.");
+                    var tempDir = Directory.CreateTempSubdirectory("RelayShot");
+                    var path = Path.Combine(tempDir.FullName, $"Screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+                    try
+                    {
+                        img.Save(path, ImageFormat.Png);
+                        hub.Enqueue(path, "file");
+                    }
+                    finally { tempDir.Delete(true); }
+                }
+                else if (System.Windows.Forms.Clipboard.ContainsText())
+                {
+                    var tempText = Directory.CreateTempSubdirectory("RelayText");
+                    var path = Path.Combine(tempText.FullName, "Clipboard.txt");
+                    try
+                    {
+                        File.WriteAllText(path, System.Windows.Forms.Clipboard.GetText());
+                        hub.Enqueue(path, "text");
+                    }
+                    finally { tempText.Delete(true); }
+                }
+                else
+                {
+                    throw new Exception("Copy files, a screenshot, or text first.");
+                }
             }
             catch (Exception ex) { System.Windows.Forms.MessageBox.Show(ex.Message, "Relay"); }
         });
+        menu.Items.Add(pauseItem);
         menu.Items.Add("Allow Relay through Windows Firewall", null, async (_, _) => await LanFirewall.OfferAccess(automatic: false));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => Quit());
@@ -197,7 +302,6 @@ static class Program
         wpfApp.Run();
         stopWake.Cancel();
         tray.Visible = false;
-        receiver.Dispose();
     }
 
     static void RunMeasure(bool warm)
