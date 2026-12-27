@@ -52,6 +52,14 @@ struct Peer: Codable {
     func save() throws {
         try JSONEncoder().encode(self).write(to: Self.storage(), options: [.atomic, .completeFileProtection])
     }
+
+    static func pendingPairingURL() throws -> URL {
+        try storage().deletingLastPathComponent().appendingPathComponent("pending-peer.json")
+    }
+
+    static func pendingPairing() throws -> Self {
+        try JSONDecoder().decode(Self.self, from: Data(contentsOf: pendingPairingURL()))
+    }
 }
 
 final class Pin: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
@@ -102,25 +110,45 @@ final class Transfer {
     let peer: Peer
     let session: URLSession
     let chunk: Int64 = 4 * 1024 * 1024
-    init(_ peer: Peer) throws {
+    init(_ peer: Peer, configuration: URLSessionConfiguration = .ephemeral) throws {
         var address = in_addr()
         guard inet_pton(AF_INET, peer.host, &address) == 1 else { throw Failure("Invalid PC address.") }
         self.peer = peer
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 20
-        config.urlCache = nil
-        session = URLSession(configuration: config, delegate: Pin(peer.pin), delegateQueue: nil)
+        configuration.timeoutIntervalForRequest = 20
+        configuration.urlCache = nil
+        session = URLSession(configuration: configuration, delegate: Pin(peer.pin), delegateQueue: nil)
     }
     deinit { session.invalidateAndCancel() }
 
     static func pair(_ json: String) async throws {
         let invite = try JSONDecoder().decode(Invite.self, from: Data(json.utf8))
+        if let pending = try? Peer.pendingPairing(), pending.pin == invite.pin {
+            // The previous request may have succeeded before Relay could save it.
+            // The new QR supplies the current address of the same certificate.
+            var candidate = pending
+            candidate.host = invite.host
+            if (try? await confirmPairing(candidate)) != nil { return }
+        }
         let key = SymmetricKey(size: .bits256).withUnsafeBytes { $0.map { String(format:"%02X",$0) }.joined() }
         let peer = Peer(host: invite.host, pin: invite.pin, key: key)
-        _ = try Peer.storage()
         let client = try Transfer(peer)
+        let pending = try Peer.pendingPairingURL()
+        try JSONEncoder().encode(peer).write(to: pending, options: [.atomic, .completeFileProtection])
         _ = try await client.call("/pair", "POST", headers: ["X-Key":key,"X-Ticket":invite.ticket])
         try peer.save()
+        try? FileManager.default.removeItem(at: pending)
+    }
+
+    private static func confirmPairing(_ peer: Peer) async throws {
+        _ = try await Transfer(peer).call("/queue")
+        try peer.save()
+        if let pending = try? Peer.pendingPairingURL() {
+            try? FileManager.default.removeItem(at: pending)
+        }
+    }
+
+    static func recoverPairing() async throws {
+        try await confirmPairing(Peer.pendingPairing())
     }
 
     func call(_ path: String, _ method: String = "GET", headers: [String:String] = [:],
@@ -239,10 +267,15 @@ final class Transfer {
     }
 
     func collect(progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
-        let items = try JSONDecoder().decode([Item].self, from: await call("/queue"))
         let fm = FileManager.default
         let docs = try fm.url(for:.documentDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
         let staging = try fm.url(for:.applicationSupportDirectory, in:.userDomainMask, appropriateFor:nil, create:true)
+        return try await collect(into: docs, staging: staging, progress: progress)
+    }
+
+    func collect(into docs: URL, staging: URL, progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
+        let items = try JSONDecoder().decode([Item].self, from: await call("/queue"))
+        let fm = FileManager.default
         var collected = 0
         deliveries: for item in items {
             try Task.checkCancellation()

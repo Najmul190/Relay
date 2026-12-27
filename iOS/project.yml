@@ -16,6 +16,7 @@ schemes:
         Relay: all
     test:
       targets:
+        - RelayTests
         - RelayUITests
 targets:
   Relay:
@@ -75,6 +76,17 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: ""
+    dependencies:
+      - target: Relay
+  RelayTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.relaydrop.mobile.tests
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_ENTITLEMENTS: ""
     dependencies:

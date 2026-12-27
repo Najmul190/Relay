@@ -22,6 +22,7 @@ struct Home: View {
     @State private var canCancel = true
     @State private var latestProgress: TransferProgress?
     @State private var failed = false
+    @State private var hasPendingPairing = (try? Peer.pendingPairing()) != nil
     @State private var preview: URL?
     @State private var settings = false
     @State private var confirmRemoval = false
@@ -47,6 +48,7 @@ struct Home: View {
             defer {
                 task = nil
                 latestProgress = nil
+                hasPendingPairing = (try? Peer.pendingPairing()) != nil
                 refresh()
             }
             do {
@@ -199,9 +201,7 @@ struct Home: View {
                     scanning = false
                     run(cancellable: false) {
                         try await Transfer.pair(json)
-                        host = try Peer.load().host
-                        addressDraft = host
-                        return "Paired with your PC"
+                        return try finishPairing()
                     }
                 }
                 .ignoresSafeArea()
@@ -249,6 +249,15 @@ struct Home: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                if hasPendingPairing {
+                    Button("Check previous pairing", systemImage: "arrow.clockwise") {
+                        run(cancellable: false) {
+                            try await Transfer.recoverPairing()
+                            return try finishPairing()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
             } else {
                 Button("Check for deliveries", systemImage: "arrow.down.circle", action: collect)
                     .buttonStyle(.bordered)
@@ -343,6 +352,9 @@ struct Home: View {
     private func removePC() {
         do {
             try FileManager.default.removeItem(at: Peer.storage())
+            if let pending = try? Peer.pendingPairingURL() {
+                try? FileManager.default.removeItem(at: pending)
+            }
             host = ""
             addressDraft = ""
             failed = false
@@ -352,6 +364,12 @@ struct Home: View {
             message = error.localizedDescription
         }
         settings = false
+    }
+
+    private func finishPairing() throws -> String {
+        host = try Peer.load().host
+        addressDraft = host
+        return "Paired with your PC"
     }
 
     private func copyText(_ file: URL) {
