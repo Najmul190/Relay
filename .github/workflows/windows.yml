@@ -61,6 +61,9 @@ jobs:
           $package = .\Windows\New-RelayWindowsPackage.ps1 -PublishDirectory dist/Relay -OutputDirectory dist/Relay-Package
           if ($package.Signed) { throw 'Preview builds should produce the unsigned package.' }
           Copy-Item -LiteralPath Windows/Update-RelayInstallation.ps1 -Destination dist/Relay-Package/
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw 'The package checkout does not match the workflow commit.' }
+          "Build commit $commit" | Add-Content $env:GITHUB_STEP_SUMMARY
           $hash = $package.Sha256
           Write-Host "::notice::Relay-Windows.zip SHA-256 $hash"
           "Relay-Windows.zip SHA-256 $hash" | Add-Content $env:GITHUB_STEP_SUMMARY

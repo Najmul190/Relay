@@ -7,7 +7,7 @@
 - Check the automated storage-failure recovery tests. Windows should return an insufficient-storage response and retain accepted bytes. On iPhone, retrying the same file should reuse the upload after displaying how to free space. A local iPhone download write error should direct the user to free space and check for deliveries again.
 - Check the Windows transfer-window smoke test for upload failures. A storage or checksum failure should show recovery instructions and leave other active uploads visible.
 - Check the Windows send-queue diagnostics and retry tests. They cover the low-storage message and replacing a read-only staged copy left by an interrupted attempt.
-- Use matching artifacts from the same candidate commit for physical testing.
+- Compare the build commits in the Windows and iPhone workflow summaries before physical testing. Compare SHA-256 for the extracted `Relay-Windows.zip`, `Relay.ipa` or `Relay-LiveContainer.ipa` with its workflow summary. On Windows, use `Get-FileHash -Algorithm SHA256` with the package path. On macOS, run `shasum -a 256 -c` on the matching `.sha256` file from the directory containing the package.
 
 ## Existing installation on a Windows PC and iPhone
 

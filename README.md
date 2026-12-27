@@ -4,7 +4,7 @@ A local Windows and iPhone file transfer prototype. A Windows PC can pair with m
 
 ## Windows
 
-Download the Windows build artifact and extract its `Relay-Windows.zip` into a permanent folder. Run Relay.exe with the .NET 8 Desktop and ASP.NET Core runtimes installed. Allow Windows Firewall access only on your private home network. Keep your PC awake and signed in.
+Choose a successful run of [Build and test Windows](https://github.com/Najmul190/Relay/actions/workflows/windows.yml) for the commit you want to test. Download the **Relay-Windows** artifact and extract its `Relay-Windows.zip` into a permanent folder. Run Relay.exe with the .NET 8 Desktop and ASP.NET Core runtimes installed. Allow Windows Firewall access only on your private home network. Keep your PC awake and signed in.
 
 Use the [Windows migration guide](docs/windows-migration.md) to inspect and move an existing tray installation with its pairing intact. The **Build and test Windows** workflow publishes an unsigned preview ZIP. Maintainers can prepare a signed release using the [Windows signing guide](docs/windows-signing.md).
 
@@ -20,7 +20,7 @@ Use the tray menu to enable startup and Explorer integration. This is opt-in and
 
 The iOS 17+ client requires an iPhone with A12 or newer for QR scanning. GitHub Actions built the app and its Share Sheet extension on a hosted Mac. SideStore signing and transfers on physical devices still need testing.
 
-1. Sign into GitHub in Safari and open the [private iPhone build](https://github.com/Najmul190/Relay/actions/runs/52039913151). Download Relay-SideStore from Artifacts and unzip it in Files. For a fresh IPA, run Build iPhone packages manually under Actions. No local Mac or Apple credentials in GitHub are needed.
+1. Sign into GitHub in Safari and open [Build iPhone packages](https://github.com/Najmul190/Relay/actions/workflows/iphone.yml). Select a successful run with the same commit as the Windows build. Download **Relay-SideStore** from Artifacts and unzip it in Files. The artifact contains `Relay.ipa` and its SHA-256 checksum. For a fresh IPA, run the workflow manually under Actions. No local Mac or Apple credentials in GitHub are needed.
 2. Install that IPA directly in SideStore and choose **Keep App Extensions**. The main app and extension need the same App Group. Free developer signing generally requires refreshing within seven days. LiveContainer guest apps cannot register a Share Sheet extension.
 3. Choose Pair iPhone in the Windows tray and select your PC's Wi-Fi or Ethernet IPv4 address. Scan the QR in Relay within three minutes. Grant local network and camera access. Keep the QR private.
 4. In Photos, Safari or Files, share an item to Relay. Keep the Share Sheet open until delivery finishes. Received files appear under Downloads/Relay on Windows.
