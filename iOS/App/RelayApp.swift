@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 struct Home: View {
     @Environment(\.scenePhase) var phase
     @State private var host = (try? Peer.load().host) ?? ""
+    @State private var addressDraft = ""
     @State private var scanning = false
     enum Picker: String, Identifiable {
         case files, photos
@@ -115,20 +116,25 @@ struct Home: View {
                 }
                 if !host.isEmpty {
                     Section("Connection") {
-                        TextField("PC IPv4 address",text:$host).keyboardType(.decimalPad)
+                        TextField("PC IPv4 address",text:$addressDraft).keyboardType(.decimalPad)
                         Button("Save address") {
                             do {
                                 var peer = try Peer.load()
-                                peer.host = host
+                                peer.host = addressDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                 _ = try Transfer(peer)
                                 try peer.save()
+                                host = peer.host
+                                addressDraft = peer.host
                                 collect()
                             } catch { message = error.localizedDescription }
                         }
+                        .disabled(addressDraft == host)
                         Button("Remove PC from this phone",role:.destructive) {
                             do {
                                 try FileManager.default.removeItem(at:Peer.storage())
-                                host = ""; message = "Choose Forget iPhone on Windows before pairing again."
+                                host = ""
+                                addressDraft = ""
+                                message = "Choose Forget iPhone on Windows before pairing again."
                             } catch { message = error.localizedDescription }
                         }
                     }
@@ -136,7 +142,10 @@ struct Home: View {
             }
             .navigationTitle(Peer.localOnly ? "Relay · Local" : "Relay")
             .disabled(busy)
-            .onAppear { collect() }
+            .onAppear {
+                addressDraft = host
+                collect()
+            }
             .onChange(of:phase) { _,state in if state == .active { collect() } }
             .sheet(isPresented:$scanning) {
                 Scanner { json in
@@ -144,6 +153,7 @@ struct Home: View {
                     run {
                         try await Transfer.pair(json)
                         host = try Peer.load().host
+                        addressDraft = host
                         return "Paired"
                     }
                 }
