@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 static class Tests
@@ -262,6 +264,7 @@ static class Tests
         Check(File.ReadAllText(originalTrust) == firstOwner);
         Check(hub.Phones().Single().Name == "Personal");
         await TestOffsetWaitsForAcceptedChunk(hub, client, firstOwner);
+        await TestResumeAfterCancellingRequestBody(hub, client, firstOwner);
         await TestOffsetsBeyondFourGiB(hub, client, firstOwner);
         for(int i=0;i<2;i++)
         {
@@ -450,7 +453,7 @@ static class Tests
                 var client = new HttpClient(new HttpClientHandler
                 {
                     ServerCertificateCustomValidationCallback = (_, cert, _, _) =>
-                        cert?.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256) == pin
+                        cert?.GetCertHashString(HashAlgorithmName.SHA256) == pin
                 })
                 {
                     BaseAddress = new Uri("https://" + receiver.Endpoint),
@@ -504,7 +507,7 @@ static class Tests
     static async Task TestOffsetWaitsForAcceptedChunk(Hub hub, HttpClient client, string owner)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        using var body = new HeldChunk(timeout.Token);
+        using var body = new HeldChunk(timeout.Token, "abc"u8.ToArray(), "def"u8.ToArray());
         var id = Guid.NewGuid();
         var path = "/upload/" + id;
         var staging = Path.Combine(hub.Root, owner + "." + id + ".part");
@@ -521,6 +524,56 @@ static class Tests
         using var response = await upload;
         response.EnsureSuccessStatusCode();
         if (await offset != "6") throw new InvalidOperationException("The offset read missed part of the accepted upload.");
+    }
+
+    static async Task TestResumeAfterCancellingRequestBody(Hub hub, HttpClient client, string owner)
+    {
+        const string name = "cancelled-chunk.bin";
+        const int firstLength = 64 * 1024;
+        byte[] expected = new byte[2 * firstLength];
+        new Random(2025).NextBytes(expected);
+        byte[] hashInput = [.. Encoding.UTF8.GetBytes(name), 0, .. expected];
+        string digest = Convert.ToHexString(SHA256.HashData(hashInput));
+        var id = Guid.NewGuid();
+        var path = "/upload/" + id;
+        var target = FormattableString.Invariant($"{path}?size={expected.Length}&name={name}&digest={digest}&offset=");
+        var staging = Path.Combine(hub.Root, owner + "." + id + ".part");
+        var saved = Path.Combine(hub.Inbox, name);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        using var body = new HeldChunk(cancel.Token, expected.AsMemory(0, firstLength), expected.AsMemory(firstLength));
+        var upload = client.PutAsync(target + "0", body, cancel.Token);
+        try
+        {
+            // Confirm that the server has written some bytes before closing
+            // the HTTP request. The second half is still held on the client.
+            while (true)
+            {
+                if (File.Exists(staging))
+                {
+                    using var partial = File.Open(staging, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    if (partial.Length > 0) break;
+                }
+                await Task.Delay(15, deadline.Token);
+            }
+            cancel.Cancel();
+            using var unexpected = await upload;
+            throw new InvalidOperationException("The interrupted upload unexpectedly returned a response.");
+        }
+        catch (OperationCanceledException) when (!deadline.IsCancellationRequested && cancel.IsCancellationRequested) { }
+        finally { cancel.Cancel(); }
+
+        string offset = await client.GetStringAsync(path, deadline.Token);
+        if (!int.TryParse(offset, out int written) || written <= 0 || written > firstLength || File.Exists(saved))
+            throw new InvalidOperationException("The interrupted upload returned an invalid saved offset or published an incomplete file.");
+
+        using var remainder = new ByteArrayContent(expected, written, expected.Length - written);
+        using var resumed = await client.PutAsync(target + offset, remainder, deadline.Token);
+        resumed.EnsureSuccessStatusCode();
+        if (await client.GetStringAsync(path, deadline.Token) != "done" ||
+            !File.ReadAllBytes(saved).AsSpan().SequenceEqual(expected))
+            throw new InvalidOperationException("Resuming the interrupted upload did not save the original contents.");
+        File.Delete(saved);
     }
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
@@ -587,7 +640,7 @@ static class Tests
         }
     }
 
-    sealed class HeldChunk(CancellationToken timeout) : HttpContent
+    sealed class HeldChunk(CancellationToken timeout, ReadOnlyMemory<byte> prefix, ReadOnlyMemory<byte> suffix) : HttpContent
     {
         readonly TaskCompletionSource continuation = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -595,16 +648,16 @@ static class Tests
 
         protected override bool TryComputeLength(out long length)
         {
-            length = 6;
+            length = prefix.Length + (long)suffix.Length;
             return true;
         }
 
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
         {
-            await stream.WriteAsync("abc"u8.ToArray(), timeout);
+            await stream.WriteAsync(prefix, timeout);
             await stream.FlushAsync(timeout);
             await continuation.Task.WaitAsync(timeout);
-            await stream.WriteAsync("def"u8.ToArray(), timeout);
+            await stream.WriteAsync(suffix, timeout);
         }
     }
 
