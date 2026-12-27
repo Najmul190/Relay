@@ -8,11 +8,11 @@ Use Windows `1.0.0-preview.91` and iPhone `0.1.0` build `104`. Both runs built `
 | --- | --- |
 | Windows transfer, UI, update and rollback tests | Passed. The 32 MiB loopback upload measured 67.6 MiB/s. The tray used 11.9 MiB of private memory while idle, with 0.0 ms CPU recorded in the 10-second idle sample. [Windows run](https://github.com/Najmul190/Relay/actions/runs/52115862342) |
 | iPhone packaging and simulator tests | Both IPAs built. All 40 tests passed, including pairing and interrupted HTTPS transfers. [iPhone run](https://github.com/Najmul190/Relay/actions/runs/52115444728) |
-| Existing Windows installation and LiveContainer on the same LAN | Pending. The last device report was a connection timeout (`-1001`). Record whether the current installation can send a small file in each direction before proceeding to the full checklist. |
+| Existing Windows installation and iPhone on the same LAN | The maintainer reports the connection works after correcting Windows Firewall. Installed builds, IPA variant, and bidirectional transfer results are still pending. |
 | Physical SideStore, Share Sheet, Photos, and transfer recovery | Pending. Record the tested iPhone model, iOS version, each IPA variant, and the results below. |
 | Production Windows signing | Pending. Verify the signed candidate on an independent Windows PC. [Signing guide](windows-signing.md) |
 
-For the reported timeout, start with the installed `Relay.exe` and the read-only `Inspect-RelayInstallation.ps1` in the **Relay-Windows** artifact. Record the executable path, whether it owns the listener on TCP `48731`, and whether the firewall rule applies to that executable and the active network profile. Compare the PC address with the one in Relay on iPhone, then record whether Safari on the same phone reaches the HTTPS listener. Keep the existing pairing in place during these checks. [Connection timeout steps](../README.md#if-connecting-times-out)
+If the timeout returns, start with the installed `Relay.exe` and the read-only `Inspect-RelayInstallation.ps1` in the **Relay-Windows** artifact. Record the executable path, whether it owns the listener on TCP `48731`, and whether the firewall rule applies to that executable and the active network profile. Compare the PC address with the one in Relay on iPhone, then record whether Safari on the same phone reaches the HTTPS listener. Keep the existing pairing in place during these checks. [Connection timeout steps](../README.md#if-connecting-times-out)
 
 ## Hosted checks
 
@@ -48,6 +48,7 @@ For the reported timeout, start with the installed `Relay.exe` and the read-only
 ## Existing installation on a Windows PC and iPhone
 
 - Follow the [migration guide](windows-migration.md). Check the original and new executable paths, and confirm the new rule uses Private networks, TCP 48731 and the local subnet. Verify that existing pairing, pending deliveries and received files survive.
+- On a trusted Private network, open **Allow Relay through Windows Firewall** from the tray and verify it recognizes the existing local subnet rule. If a new executable path needs a rule, verify the confirmation names that executable and that declining either prompt leaves firewall policy intact. After approval, confirm the new rule is limited to the executable, Private profile, TCP 48731, and the local subnet.
 - Apply an in-place update, then restore the previous program. Verify that the executable path, firewall rule, startup command, pairing and pending deliveries survive both operations.
 - Sign out and back in with startup enabled. Send from the phone without opening Relay on Windows. Check Explorer integration with a file and a folder.
 - Keep the Windows transfer window open and send a file from Explorer. Verify that the new delivery appears while Explorer still has focus and that the previous transfer selection is preserved.

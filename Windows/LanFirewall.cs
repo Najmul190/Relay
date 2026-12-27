@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.CSharp.RuntimeBinder;
 
 static class LanFirewall
 {
@@ -44,7 +45,7 @@ static class LanFirewall
 
             if (rule.Action == Block)
                 return Access.Blocked;
-            if (rule.Action == Allow)
+            if (rule.Action == Allow && AllowsLocalSubnet((string?)rule.RemoteAddresses))
                 allowed = true;
         }
         return allowed || policy.DefaultInboundAction[PrivateProfile] == Allow ? Access.Allowed : Access.ApprovalRequired;
@@ -64,6 +65,28 @@ static class LanFirewall
                 return true;
         }
         return false;
+    }
+
+    internal static bool AllowsLocalSubnet(string? addresses) =>
+        string.IsNullOrWhiteSpace(addresses) || addresses.Split(',', StringSplitOptions.TrimEntries)
+            .Any(address => address == "*" || address.Equals("LocalSubnet", StringComparison.OrdinalIgnoreCase));
+
+    internal static ProcessStartInfo CreateAllowCommand(string executable)
+    {
+        var command = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netsh.exe"))
+        {
+            UseShellExecute = true,
+            Verb = "runas",
+            WindowStyle = ProcessWindowStyle.Hidden
+        };
+        foreach (var argument in new[]
+        {
+            "advfirewall", "firewall", "add", "rule", "name=Relay (Private local network)",
+            "dir=in", "action=allow", $"program={executable}", "profile=private",
+            "protocol=TCP", $"localport={Hub.Port}", "remoteip=LocalSubnet", "edge=no", "enable=yes"
+        })
+            command.ArgumentList.Add(argument);
+        return command;
     }
 
     public static async Task OfferAccess(bool automatic)
@@ -86,7 +109,7 @@ static class LanFirewall
                     {
                         Access.NoPrivateNetwork => "Connect Windows to a trusted network with a Private profile, then try again.",
                         Access.Blocked => "Windows Firewall has an inbound block that may prevent Relay connections. Ask your Windows administrator to review it.",
-                        _ => "Windows Firewall already allows this copy of Relay on Private networks."
+                        _ => "Windows Firewall settings already allow this copy of Relay on Private networks. Check the connection from your iPhone."
                     }, "Relay firewall access");
                 return;
             }
@@ -97,21 +120,7 @@ static class LanFirewall
             if (approval != DialogResult.Yes)
                 return;
 
-            var command = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netsh.exe"))
-            {
-                UseShellExecute = true,
-                Verb = "runas",
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            foreach (var argument in new[]
-            {
-                "advfirewall", "firewall", "add", "rule", "name=Relay (Private local network)",
-                "dir=in", "action=allow", $"program={executable}", "profile=private",
-                "protocol=TCP", $"localport={Hub.Port}", "remoteip=LocalSubnet", "edge=no", "enable=yes"
-            })
-                command.ArgumentList.Add(argument);
-
-            using var process = Process.Start(command)
+            using var process = Process.Start(CreateAllowCommand(executable))
                 ?? throw new InvalidOperationException("Windows could not open firewall setup.");
             await process.WaitForExitAsync();
             if (process.ExitCode != 0 || Check(executable) != Access.Allowed)
@@ -121,7 +130,7 @@ static class LanFirewall
         {
             // The tray action remains available after the user dismisses UAC.
         }
-        catch (Exception error) when (error is COMException or Win32Exception or InvalidOperationException)
+        catch (Exception error) when (error is COMException or Win32Exception or InvalidOperationException or RuntimeBinderException)
         {
             MessageBox.Show(error.Message, "Relay firewall access", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
