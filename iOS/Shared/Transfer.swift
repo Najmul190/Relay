@@ -443,12 +443,20 @@ final class Transfer {
                  progress: @MainActor (TransferProgress) -> Void) async throws -> Int {
         let manifest = try await replayAfterInterruption(onReconnect: onReconnect) { try await call("/queue") }
         let items = try JSONDecoder().decode([Item].self, from: manifest)
+        var pending = Set<UUID>()
+        for item in items {
+            guard let id = UUID(uuidString: item.id), !item.name.contains("/"),
+                  !["", ".", ".."].contains(item.name), item.size >= 0 else { throw Failure("Invalid file metadata.") }
+            pending.insert(id)
+        }
+        try Task.checkCancellation()
+        if docs.standardizedFileURL != staging.standardizedFileURL {
+            discardStaleDownloads(in: staging, pending: pending)
+        }
         let fm = FileManager.default
         var collected = 0
         deliveries: for item in items {
             try Task.checkCancellation()
-            guard UUID(uuidString:item.id) != nil, !item.name.contains("/"), !["",".",".."].contains(item.name),
-                  item.size >= 0 else { throw Failure("Invalid file metadata.") }
             let path = "/queue/"+item.id
             let partial = staging.appendingPathComponent(item.id)
             let receipt = "received."+item.id
@@ -513,5 +521,19 @@ final class Transfer {
             collected += 1
         }
         return collected
+    }
+
+    private func discardStaleDownloads(in staging: URL, pending: Set<UUID>) {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        guard let files = try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: Array(keys)) else { return }
+        for file in files {
+            // Only Relay's UUID-named partials and commit markers belong to deliveries.
+            let name = file.pathExtension == "commit" ? file.deletingPathExtension().lastPathComponent : file.lastPathComponent
+            guard let id = UUID(uuidString: name), !pending.contains(id),
+                  let values = try? file.resourceValues(forKeys: keys),
+                  values.isRegularFile == true, values.isSymbolicLink == false else { continue }
+            try? fm.removeItem(at: file)
+        }
     }
 }

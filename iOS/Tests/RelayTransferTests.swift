@@ -338,6 +338,75 @@ final class RelayTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testQueueRefreshDiscardsOnlyAbandonedDownloadStaging() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let inbox = root.appendingPathComponent("inbox")
+        let staging = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); Stub.respond(using: nil) }
+
+        let pending = UUID().uuidString
+        let partial = staging.appendingPathComponent(pending)
+        let abandoned = staging.appendingPathComponent(UUID().uuidString)
+        let marker = staging.appendingPathComponent(UUID().uuidString + ".commit")
+        let pairing = staging.appendingPathComponent("peer.json")
+        let folder = staging.appendingPathComponent(UUID().uuidString)
+        let saved = inbox.appendingPathComponent("saved.txt")
+        let link = staging.appendingPathComponent(UUID().uuidString)
+        try Data("a".utf8).write(to: partial)
+        try Data("old bytes".utf8).write(to: abandoned)
+        try Data().write(to: marker)
+        try Data("pairing".utf8).write(to: pairing)
+        try Data("saved".utf8).write(to: saved)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: saved)
+
+        let manifest = try JSONSerialization.data(withJSONObject: [
+            ["id": pending, "size": 3, "kind": "file", "name": "resumed.txt",
+             "sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"]
+        ])
+        Stub.respond { request in
+            if request.url?.path == "/queue" { return Reply(status: 200, data: manifest) }
+            if request.httpMethod == "DELETE" { return Reply(status: 200) }
+            XCTAssertEqual(request.url?.path, "/queue/" + pending)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=1-2")
+            return Reply(status: 206, data: Data("bc".utf8), headers: ["Content-Range": "bytes 1-2/3"])
+        }
+        let count = try await transfer().collect(into: inbox, staging: staging) { _ in }
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: staging.path)),
+                       Set([pairing.lastPathComponent, folder.lastPathComponent, link.lastPathComponent]))
+        XCTAssertEqual(try Data(contentsOf: saved), Data("saved".utf8))
+        XCTAssertEqual(try Data(contentsOf: inbox.appendingPathComponent("resumed.txt")), Data("abc".utf8))
+    }
+
+    @MainActor
+    func testInvalidQueueManifestLeavesExistingPartialIntact() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let staging = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); Stub.respond(using: nil) }
+        let partial = staging.appendingPathComponent(UUID().uuidString)
+        let saved = Data("existing partial".utf8)
+        try saved.write(to: partial)
+        let manifest = try JSONSerialization.data(withJSONObject: [
+            ["id": UUID().uuidString, "size": -1, "kind": "file", "name": "invalid.bin"]
+        ])
+        Stub.respond { request in
+            XCTAssertEqual(request.url?.path, "/queue")
+            return Reply(status: 200, data: manifest)
+        }
+        do {
+            _ = try await transfer().collect(into: root.appendingPathComponent("inbox"), staging: staging) { _ in }
+            XCTFail("Expected invalid file metadata to stop collection.")
+        } catch let error as Failure {
+            XCTAssertEqual(error.message, "Invalid file metadata.")
+        }
+        XCTAssertEqual(try Data(contentsOf: partial), saved)
+    }
+
+    @MainActor
     func testAnInterruptedTransferStopsIfThePairingWasRevoked() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
