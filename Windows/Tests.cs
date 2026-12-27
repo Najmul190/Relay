@@ -652,8 +652,40 @@ static class Tests
             history.Single(entry=>entry.Item.Id==cancelled.Item.Id).Status=="Cancelled");
         hub.ClearHistory();
         Check(hub.DeliveryHistory(10).Length==0 && File.Exists(file));
+        await TestAcknowledgementWithLockedCopy(hub, client, secondPhone, file);
         receiver.Dispose();
         root.Delete(true);
+    }
+
+    static async Task TestAcknowledgementWithLockedCopy(Hub hub, HttpClient client, TrustedPhone phone, string source)
+    {
+        hub.Enqueue(source, phone);
+        var first = hub.PendingDeliveries().Single().Item;
+        hub.Enqueue(source, phone);
+        var next = hub.PendingDeliveries().Single(delivery => delivery.Item.Id != first.Id).Item;
+        var payload = Path.Combine(hub.Queue, first.Id.ToString());
+        var route = "/queue/" + first.Id;
+        if (await client.GetStringAsync(route) != "abcdef")
+            throw new InvalidOperationException("The phone should receive the first file before acknowledging it.");
+
+        using (File.Open(payload, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            using var acknowledgement = await client.DeleteAsync(route);
+            acknowledgement.EnsureSuccessStatusCode();
+            using var repeated = await client.DeleteAsync(route);
+            repeated.EnsureSuccessStatusCode();
+            using var finished = await client.GetAsync(route);
+            var manifest = await client.GetFromJsonAsync<Item[]>("/queue");
+            if (finished.StatusCode != HttpStatusCode.NotFound || manifest?.Single() != next ||
+                !File.Exists(payload) || hub.DeliveryHistory(10).Single() is not { Status: "Sent" } recorded || recorded.Item != first)
+                throw new InvalidOperationException("Acknowledgement should record the first delivery once and leave the next in the queue.");
+            if (await client.GetStringAsync("/queue/" + next.Id) != "abcdef")
+                throw new InvalidOperationException("The next delivery should be available while the first staged copy is locked.");
+        }
+
+        hub.RecoverFinishedDeliveries();
+        if (File.Exists(payload) || File.ReadAllText(source) != "abcdef" || hub.PendingDeliveries().Single().Item != next)
+            throw new InvalidOperationException("Cleanup should remove only the acknowledged copy once it is unlocked.");
     }
 
     static async Task TestUploadSurvivesReceiverRestart()

@@ -360,10 +360,14 @@ class Hub
             {
                 DeleteStagedPayload(path);
             }
+            catch (Exception error) when (status == "Sent" && error is (IOException or UnauthorizedAccessException))
+            {
+                // The phone has saved the delivery and the receipt is committed.
+                // Startup or Clear history can reclaim the locked copy later.
+            }
             catch
             {
-                // A scanner or another local reader can temporarily lock the
-                // payload. Keep its queue record visible so removal can be retried.
+                // Local cancellation or discard can be retried from its queue row.
                 if (File.Exists(path)) File.Move(archived, meta);
                 throw;
             }
