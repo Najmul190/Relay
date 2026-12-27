@@ -2,7 +2,9 @@
   <PropertyGroup>
     <TargetFramework>net8.0-windows</TargetFramework>
     <OutputType>WinExe</OutputType>
+    <ApplicationIcon>Relay.ico</ApplicationIcon>
     <UseWindowsForms>true</UseWindowsForms>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>

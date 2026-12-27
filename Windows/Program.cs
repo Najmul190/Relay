@@ -19,18 +19,28 @@ static class Program
     {
         var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Relay");
         var inbox=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads","Relay");
+        var warm=args is ["--measure-transfer"];
+        var measure=warm || args is ["--measure-idle"];
+        var temp=measure ? Directory.CreateTempSubdirectory("RelayProbe") : null;
+        if(temp!=null) { root=temp.FullName; inbox=Path.Combine(root,"inbox"); }
         var hub=new Hub(root,inbox);
-        if(args.Length>0 && args[0]!="--background")
+        if(!measure && args.Length>0 && args[0]!="--background")
         {
             foreach(var file in args) hub.Enqueue(file);
             return;
         }
-        using var mutex=new Mutex(true,@"Local\RelayDesktop",out var first);
+        using var mutex=new Mutex(true,measure ? null : @"Local\RelayDesktop",out var first);
         if(!first) {MessageBox.Show("Relay is running. Open its icon in the system tray.");return;}
-        var app=hub.Server();
-        app.StartAsync().GetAwaiter().GetResult();
-        using var tray=new NotifyIcon {Icon=SystemIcons.Application,Text="Relay",Visible=true};
+        using var receiver=new Receiver(hub,measure,ex=>MessageBox.Show(ex.Message,"Relay failed to start"));
+        using var tray=new NotifyIcon {Icon=Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Text="Relay",Visible=true};
         var menu=tray.ContextMenuStrip=new ContextMenuStrip();
+        var ui=SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        if(!measure) hub.Received+=name=>ui.Post(_=>tray.ShowBalloonTip(2500,"Saved to Downloads • Relay",name,ToolTipIcon.Info),null);
+        tray.BalloonTipClicked+=(_,_)=>Process.Start(new ProcessStartInfo(inbox){UseShellExecute=true});
+        var status=menu.Items.Add("Relay");
+        status.Enabled=false;
+        menu.Opening+=(_,_)=>status.Text=hub.Paired ? $"iPhone paired · {hub.Pending()} pending" : "Ready to pair";
+        menu.Items.Add(new ToolStripSeparator());
         void Pair()
         {
             if(hub.Paired) {MessageBox.Show("Your iPhone is paired. Use Forget iPhone to replace it.");return;}
@@ -40,7 +50,7 @@ static class Program
             var label=new Label {Text="Choose your local Wi-Fi or Ethernet address.\nScan in Relay on iPhone within 3 minutes.",Height=55,Dock=DockStyle.Bottom,TextAlign=ContentAlignment.MiddleCenter};
             window.Controls.AddRange([picture,addresses,label]);
             addresses.SelectedIndexChanged+=(_,_)=>{
-                var json=hub.Invite(addresses.Text);
+                var json=hub.Invite((string)addresses.SelectedItem!);
                 using var data=QRCodeGenerator.GenerateQrCode(json,QRCodeGenerator.ECCLevel.M);
                 using var code=new PngByteQRCode(data);
                 using var stream=new MemoryStream(code.GetGraphic(8));
@@ -85,10 +95,14 @@ static class Program
         }));
         menu.Items.Add("Send clipboard text",null,(_,_)=>Attempt(()=>{
             if(!Clipboard.ContainsText()) throw new Exception("Copy text or a link first.");
-            var path=Path.Combine(root,"Clipboard.txt");
-            File.WriteAllText(path,Clipboard.GetText());
-            hub.Enqueue(path,"text");
-            File.Delete(path);
+            var tempText=Directory.CreateTempSubdirectory("RelayText");
+            var path=Path.Combine(tempText.FullName,"Clipboard.txt");
+            try
+            {
+                File.WriteAllText(path,Clipboard.GetText());
+                hub.Enqueue(path,"text");
+            }
+            finally { tempText.Delete(true); }
         }));
         menu.Items.Add("Enable sign-in startup and Explorer menu",null,(_,_)=>Attempt(()=>{
             var exe="\""+Environment.ProcessPath+"\"";
@@ -112,8 +126,32 @@ static class Program
         menu.Items.Add("Quit",null,(_,_)=>FormsApp.Exit());
         tray.DoubleClick+=(_,_)=>Pair();
         if(!hub.Paired && args.Length==0) Pair();
+        using var probe=new System.Windows.Forms.Timer {Interval=4000};
+        if(measure)
+        {
+            var process=Process.GetCurrentProcess();
+            if(warm)
+            {
+                var info=Path.Combine(Path.GetTempPath(),$"Relay-{process.Id}.json");
+                var invite=System.Text.Json.JsonDocument.Parse(hub.Invite("127.0.0.1")).RootElement;
+                File.WriteAllText(info+".tmp",System.Text.Json.JsonSerializer.Serialize(new {invite,port=receiver.Endpoint.Port,inbox}));
+                File.Move(info+".tmp",info,true);
+                probe.Interval=9000;
+            }
+            TimeSpan? start=null;
+            probe.Tick+=(_,_)=>{
+                process.Refresh();
+                if(start==null) { start=process.TotalProcessorTime; probe.Interval=10000; return; }
+                var cpu=(process.TotalProcessorTime-start.Value).TotalMilliseconds;
+                File.WriteAllText(Path.Combine(Path.GetTempPath(),$"Relay-{process.Id}.txt"),
+                    $"private {process.PrivateMemorySize64/1048576.0:F1} MiB, working set {process.WorkingSet64/1048576.0:F1} MiB, CPU {cpu:F1} ms/10s, threads {process.Threads.Count}");
+                FormsApp.Exit();
+            };
+            probe.Start();
+        }
         FormsApp.Run();
         tray.Visible=false;
-        app.StopAsync().GetAwaiter().GetResult();
+        receiver.Dispose();
+        temp?.Delete(true);
     }
 }

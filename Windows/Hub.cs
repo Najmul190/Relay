@@ -10,9 +10,11 @@ class Hub
     public const int Port = 48731;
     public readonly string Root, Inbox, Queue;
     readonly string trust;
+    public event Action<string>? Received;
     readonly object gate = new();
     readonly SemaphoreSlim writer = new(1);
-    public readonly X509Certificate2 Certificate;
+    readonly Lazy<X509Certificate2> identity;
+    public X509Certificate2 Certificate => identity.Value;
     string? ticket;
     DateTime expiry;
     public bool Paired => File.Exists(trust);
@@ -22,7 +24,10 @@ class Hub
         Inbox = Directory.CreateDirectory(inbox).FullName;
         Queue = Directory.CreateDirectory(Path.Combine(root,"queue")).FullName;
         trust = Path.Combine(root,"phone");
-        var path = Path.Combine(root,"identity.pfx");
+        identity=new Lazy<X509Certificate2>(()=>OpenIdentity(Path.Combine(root,"identity.pfx")));
+    }
+    static X509Certificate2 OpenIdentity(string path)
+    {
         if (!File.Exists(path))
         {
             using var key = RSA.Create(3072);
@@ -30,7 +35,7 @@ class Hub
             using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddYears(5));
             File.WriteAllBytes(path,cert.Export(X509ContentType.Pfx));
         }
-        Certificate = new X509Certificate2(path);
+        return new X509Certificate2(path);
     }
     public string Invite(string host)
     {
@@ -47,33 +52,88 @@ class Hub
         lock(gate) { ticket=null; File.Delete(trust); }
     }
     public static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+    public int Pending()
+    {
+        lock(gate) return Paired ? Directory.EnumerateFiles(Queue,"*."+File.ReadAllText(trust)+".json").Count() : 0;
+    }
     public void Enqueue(string source, string kind="file")
     {
+        string owner;
         lock(gate)
         {
             if (!Paired) throw new InvalidOperationException("Pair your phone first.");
-            var owner=File.ReadAllText(trust);
-            var id=Guid.NewGuid();
-            var dst=Path.Combine(Queue,id.ToString());
+            owner=File.ReadAllText(trust);
+        }
+        var id=Guid.NewGuid();
+        var dst=Path.Combine(Queue,id.ToString());
+        try
+        {
+            // Large copies must not block authentication, tray actions or incoming files.
             if(Directory.Exists(source))
             {
-                if (Root.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(source)) + Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Choose a folder outside Relay's data directory that does not contain it.");
-                System.IO.Compression.ZipFile.CreateFromDirectory(source,dst,System.IO.Compression.CompressionLevel.Fastest,false);
+                source=Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+                if (Inside(source,Root) || Inside(Root,source))
+                    throw new InvalidOperationException("Select a folder separate from Relay's app data.");
+                using var archive=System.IO.Compression.ZipFile.Open(dst,System.IO.Compression.ZipArchiveMode.Create);
+                AddFolder(archive,new DirectoryInfo(source),"");
                 source+=".zip";
             }
-            else File.Copy(source,dst);
+            else
+            {
+                if(Inside(Root,Path.GetFullPath(source))) throw new InvalidOperationException("Relay app data is private.");
+                File.Copy(source,dst);
+            }
             var item=new Item(id,Path.GetFileName(source),new FileInfo(dst).Length,kind);
             File.WriteAllText(dst+".tmp",JsonSerializer.Serialize(item));
-            File.Move(dst+".tmp",dst+"."+owner+".json");
+            lock(gate)
+            {
+                if(!Paired || File.ReadAllText(trust)!=owner) throw new InvalidOperationException("The paired device changed.");
+                File.Move(dst+".tmp",dst+"."+owner+".json");
+            }
+        }
+        catch
+        {
+            File.Delete(dst+".tmp");
+            File.Delete(dst);
+            throw;
         }
     }
-    public WebApplication Server(bool test=false)
+    static bool Inside(string parent,string path)
     {
-        var builder=WebApplication.CreateSlimBuilder();
+        var relative=Path.GetRelativePath(parent,path);
+        return !Path.IsPathRooted(relative) && relative!=".." && !relative.StartsWith(".."+Path.DirectorySeparatorChar);
+    }
+    static void AddFolder(System.IO.Compression.ZipArchive archive,DirectoryInfo folder,string prefix)
+    {
+        if(folder.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException($"Cannot archive linked folder {folder.Name}.");
+        foreach(var entry in folder.EnumerateFileSystemInfos())
+        {
+            if(entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException($"Cannot archive linked item {entry.Name}.");
+            var name=prefix+entry.Name;
+            if(entry is DirectoryInfo sub)
+            {
+                archive.CreateEntry(name+"/");
+                AddFolder(archive,sub,name+"/");
+            }
+            else System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(archive,entry.FullName,name,
+                System.IO.Compression.CompressionLevel.Fastest);
+        }
+    }
+    public WebApplication Server(System.Net.Sockets.Socket listener)
+    {
+        var builder=WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath=AppContext.BaseDirectory });
         builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(k => k.Listen(test ? System.Net.IPAddress.Loopback : System.Net.IPAddress.Any,
-            test ? 0 : Port, listen => listen.UseHttps(Certificate)));
+        builder.WebHost.UseSockets(options => {
+            options.IOQueueCount=1;
+            options.CreateBoundListenSocket=_=>listener;
+        });
+        builder.WebHost.ConfigureKestrel(k => {
+            k.Limits.MaxConcurrentConnections=12;
+            k.Limits.MaxRequestBodySize=8*1024*1024;
+            k.Listen((System.Net.IPEndPoint)listener.LocalEndPoint!, listen => listen.UseHttps(Certificate));
+        });
         var app=builder.Build();
         app.Use(async (ctx,next) => {
             var ip=ctx.Connection.RemoteIpAddress?.GetAddressBytes();
@@ -153,6 +213,7 @@ class Hub
                 File.WriteAllText(path+".part:Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
                 File.Move(path+".part",dest);
                 File.WriteAllText(path+".done","");
+                Received?.Invoke(Path.GetFileName(dest));
 
             }
             return Results.Ok();
