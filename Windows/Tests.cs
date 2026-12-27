@@ -70,6 +70,17 @@ static class Tests
                 throw new InvalidOperationException("A missing file should be removed from the list without opening Explorer.");
             TestReceivedLink(window, list, hub.Inbox);
             window.RefreshTransfers();
+            var view = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .Single(panel => panel.Controls.OfType<ComboBox>().Any());
+            var filter = view.Controls.OfType<ComboBox>().Single();
+            void Show(string label) => filter.SelectedItem = filter.Items.Cast<object>().Single(item => item.ToString() == label);
+            Show("Received");
+            if (list.Items.Count != 1 || !Equals(list.Items[0].Tag, received))
+                throw new InvalidOperationException("The Received filter should show the inbox and exclude queued sends.");
+            Show("Pending");
+            if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Waiting" || copy.Visible)
+                throw new InvalidOperationException("The Pending filter should show queued deliveries without received-file actions.");
+            Show("All");
 
             var original = hub.Phones().Single();
             list.Items[0].Selected = true;
@@ -91,8 +102,15 @@ static class Tests
             if (list.Items.Count != 2 || list.Items[0].SubItems[1].Text != "Received" ||
                 list.Items[1].SubItems[1].Text != "Cancelled")
                 throw new InvalidOperationException("Cancelling a delivery should leave the received file visible.");
+            Show("History");
+            if (list.Items.Count != 1 || list.Items[0].SubItems[1].Text != "Cancelled")
+                throw new InvalidOperationException("The History filter should show cancelled deliveries and exclude inbox files.");
             hub.ClearHistory();
             window.RefreshTransfers();
+            if (list.Items.Count != 0 || !view.Controls.OfType<Label>()
+                .Any(label => label.Visible && label.Text == "No transfer history"))
+                throw new InvalidOperationException("An empty History filter should explain what is empty.");
+            Show("All");
             if (list.Items.Count != 1 || !File.Exists(received))
                 throw new InvalidOperationException("Clearing history should preserve received files.");
             var registry = new PhoneRegistry(hub.Root);
@@ -135,7 +153,7 @@ static class Tests
             if (selected?.Id != other) throw new InvalidOperationException("The selected iPhone should be the only destination.");
             TestPhoneDialogs(hub, window, original.Id, screenshot);
             ExpectMissing(() => hub.Enqueue(Path.Combine(root.FullName, "Missing.txt"), selected));
-            window.RefreshTransfers();
+            Show("History");
             var failure = list.Items.Cast<ListViewItem>().Single(row => row.SubItems[1].Text == "Failed");
             failure.Selected = true;
             var retry = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
@@ -144,7 +162,7 @@ static class Tests
                 throw new InvalidOperationException("Expected a failed send with a retry action.");
             hub.Enqueue(received, original);
             hub.Revoke(original);
-            window.RefreshTransfers();
+            Show("Pending");
             list.Items.Cast<ListViewItem>().Single(row => row.SubItems[1].Text == "Undelivered").Selected = true;
             var recovery = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
                 .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Save local copy…");

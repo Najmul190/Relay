@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 
 sealed class TransferWindow : Form
 {
+    enum TransferFilter { All, Pending, Received, History }
+
     readonly Hub hub;
     readonly Label connection = new() { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
     readonly Label feedback = new() { AutoSize = true, MaximumSize = new Size(600, 0) };
@@ -26,6 +28,11 @@ sealed class TransferWindow : Form
     readonly Button reveal = new() { Text = "Show in Explorer", AutoSize = true, Visible = false };
     readonly Button copyText = new() { Text = "Copy text", AutoSize = true, Visible = false };
     readonly Label title = new() { Text = "Relay", AutoSize = true };
+    readonly ComboBox filter = new()
+    {
+        Width = 126, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Filter transfers"
+    };
+    readonly Label empty = new() { AutoSize = true, Visible = false, Margin = new Padding(10, 6, 0, 0) };
     TrustedPhone[] devices = [];
     bool copying;
     bool hasHistory;
@@ -44,14 +51,15 @@ sealed class TransferWindow : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         AllowDrop = true;
         transfers.AllowDrop = true;
-        transfers.AccessibleName = "Pending deliveries and received files";
+        transfers.AccessibleName = "Transfers";
         transfers.Columns.Add("File", 280);
         transfers.Columns.Add("Status", 125);
         transfers.Columns.Add("iPhone", 130);
         transfers.Columns.Add("Size", 90);
         transfers.Columns.Add("Date", 155);
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22), ColumnCount = 1, RowCount = 8 };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22), ColumnCount = 1, RowCount = 9 };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -63,6 +71,11 @@ sealed class TransferWindow : Form
         title.Font = new Font(SystemFonts.MessageBoxFont!.FontFamily, 25, FontStyle.Bold);
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8) };
         actions.Controls.AddRange([send, folder, pair, open]);
+        var view = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4) };
+        view.Controls.Add(new Label { Text = "Sho&w", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+        filter.Items.AddRange(Enum.GetValues<TransferFilter>().Cast<object>().ToArray());
+        filter.SelectedItem = TransferFilter.All;
+        view.Controls.AddRange([filter, empty]);
         var footer = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 0) };
         footer.Controls.Add(cancel);
         footer.Controls.Add(retry);
@@ -76,8 +89,9 @@ sealed class TransferWindow : Form
         layout.Controls.Add(feedback, 0, 3);
         layout.Controls.Add(incoming, 0, 4);
         layout.Controls.Add(receiveBar, 0, 5);
-        layout.Controls.Add(transfers, 0, 6);
-        layout.Controls.Add(footer, 0, 7);
+        layout.Controls.Add(view, 0, 6);
+        layout.Controls.Add(transfers, 0, 7);
+        layout.Controls.Add(footer, 0, 8);
         Controls.Add(layout);
 
         pair.Click += (_, _) => { managePhones(this); RefreshTransfers(); };
@@ -94,6 +108,7 @@ sealed class TransferWindow : Form
         open.Click += (_, _) => OpenInbox();
         reveal.Click += (_, _) => OpenSelection(revealFile);
         copyText.Click += (_, _) => CopySelectedText(writeClipboard);
+        filter.SelectedIndexChanged += (_, _) => RefreshTransfers();
         ConfigureReceivedMenu(revealFile, writeClipboard);
         transfers.SelectedIndexChanged += (_, _) =>
         {
@@ -311,28 +326,51 @@ sealed class TransferWindow : Form
             var pending = hub.PendingDeliveries();
             connection.Text = devices.Length == 0 ? "Pair your iPhone to start sharing over your local network."
                 : $"{devices.Length} paired · {pending.Length} waiting for pickup";
-            if (!copying && feedback.Text.Length == 0)
+            if (!copying && feedback.Text.Length == 0 && HasReceiver)
                 feedback.Text = "Drop files or folders here to send.";
             transfers.Items.Clear();
-            foreach (var delivery in pending)
-                AddRow(delivery.Item.Name, delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
-                    delivery.Phone.Name, delivery.Item.Size, "", delivery);
-            foreach (var copy in hub.UndeliveredCopies())
-                AddRow(copy.Item.Name, "Undelivered", "Unpaired iPhone", copy.Item.Size, copy.QueuedUtc.ToLocalTime().ToString("g"), copy);
-            var failures = hub.SendFailures(100);
-            foreach (var failure in failures)
+            var view = (TransferFilter)(filter.SelectedItem ?? TransferFilter.All);
+            if (view is TransferFilter.All or TransferFilter.Pending)
             {
-                var recipient = devices.FirstOrDefault(phone => phone.Id == failure.PhoneId)?.Name ?? failure.PhoneName;
-                var row = new ListViewItem([Path.GetFileName(failure.Source), "Failed", recipient, "", failure.FailedUtc.ToLocalTime().ToString("g")]) { Tag = failure };
-                transfers.Items.Add(row);
+                foreach (var delivery in pending)
+                    AddRow(delivery.Item.Name, delivery.Phone.CanReceiveFromPc ? "Waiting" : "Paused",
+                        delivery.Phone.Name, delivery.Item.Size, "", delivery);
+                foreach (var copy in hub.UndeliveredCopies())
+                    AddRow(copy.Item.Name, "Undelivered", "Unpaired iPhone", copy.Item.Size,
+                        copy.QueuedUtc.ToLocalTime().ToString("g"), copy);
             }
-            foreach (var file in new DirectoryInfo(hub.Inbox).EnumerateFiles()
-                .OrderByDescending(file => file.CreationTimeUtc).Take(100))
-                AddRow(file.Name, "Received", "", file.Length, file.CreationTime.ToString("g"), file.FullName);
-            var history = hub.DeliveryHistory(100);
-            foreach (var delivery in history)
-                AddRow(delivery.Item.Name, delivery.Status, delivery.PhoneName, delivery.Item.Size, delivery.FinishedUtc.ToLocalTime().ToString("g"), delivery);
+            bool showHistory = view is TransferFilter.All or TransferFilter.History;
+            var failures = hub.SendFailures(showHistory ? 100 : 1);
+            var history = hub.DeliveryHistory(showHistory ? 100 : 1);
+            if (showHistory)
+                foreach (var failure in failures)
+                {
+                    var recipient = devices.FirstOrDefault(phone => phone.Id == failure.PhoneId)?.Name ?? failure.PhoneName;
+                    var row = new ListViewItem([Path.GetFileName(failure.Source), "Failed", recipient, "",
+                        failure.FailedUtc.ToLocalTime().ToString("g")]) { Tag = failure };
+                    transfers.Items.Add(row);
+                }
+            if (view is TransferFilter.All or TransferFilter.Received)
+                foreach (var file in new DirectoryInfo(hub.Inbox).EnumerateFiles()
+                    .OrderByDescending(file => file.CreationTimeUtc).Take(100))
+                    AddRow(file.Name, "Received", "", file.Length, file.CreationTime.ToString("g"), file.FullName);
+            if (showHistory)
+                foreach (var delivery in history)
+                    AddRow(delivery.Item.Name, delivery.Status, delivery.PhoneName, delivery.Item.Size,
+                        delivery.FinishedUtc.ToLocalTime().ToString("g"), delivery);
             hasHistory = history.Length > 0 || failures.Length > 0;
+            bool isEmpty = transfers.Items.Count == 0;
+            if (isEmpty)
+            {
+                empty.Text = view switch
+                {
+                    TransferFilter.Pending => "No pending deliveries",
+                    TransferFilter.Received => "No received files",
+                    TransferFilter.History => "No transfer history",
+                    _ => "No transfers yet"
+                };
+            }
+            empty.Visible = isEmpty;
             foreach (ListViewItem row in transfers.Items)
             {
                 if (SameRow(row.Tag, selected)) row.Selected = true;
