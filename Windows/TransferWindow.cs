@@ -25,6 +25,10 @@ sealed class TransferWindow : Form
     };
     readonly Button send = new() { Text = "Send files…", AutoSize = true };
     readonly Button folder = new() { Text = "Send folder…", AutoSize = true };
+    readonly Button sendClipboard = new()
+    {
+        Text = "Send clipboard", AutoSize = true, AccessibleDescription = "Send copied text or a link. Shortcut Ctrl+Shift+V."
+    };
     readonly Button pair = new() { Text = "Paired iPhones…", AutoSize = true };
     readonly Button open = new() { Text = "Open received files", AutoSize = true };
     readonly Button cancel = new() { Text = "Cancel delivery", AutoSize = true };
@@ -48,11 +52,12 @@ sealed class TransferWindow : Form
     bool refreshing;
 
     public TransferWindow(Hub hub, Action<IWin32Window> managePhones, Action<string>? showInExplorer = null,
-        Action<string>? setClipboardText = null)
+        Action<string>? setClipboardText = null, Func<string>? getClipboardText = null)
     {
         this.hub = hub;
         Action<string> revealFile = showInExplorer ?? SelectInExplorer;
         Action<string> writeClipboard = setClipboardText ?? Clipboard.SetText;
+        Func<string> readClipboard = getClipboardText ?? Clipboard.GetText;
         Text = "Relay";
         ClientSize = new Size(710, 470);
         MinimumSize = new Size(520, 360);
@@ -80,7 +85,7 @@ sealed class TransferWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         title.Font = new Font(SystemFonts.MessageBoxFont!.FontFamily, 25, FontStyle.Bold);
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8) };
-        actions.Controls.AddRange([send, folder, pair, open]);
+        actions.Controls.AddRange([send, folder, sendClipboard, pair, open]);
         var view = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4) };
         view.Controls.Add(new Label { Text = "Sho&w", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
         filter.Items.AddRange(Enum.GetValues<TransferFilter>().Cast<object>().ToArray());
@@ -115,6 +120,7 @@ sealed class TransferWindow : Form
             using var dialog = new FolderBrowserDialog();
             if (dialog.ShowDialog(this) == DialogResult.OK) await QueueFiles([dialog.SelectedPath]);
         };
+        sendClipboard.Click += async (_, _) => await QueueClipboard(readClipboard);
         open.Click += (_, _) => OpenInbox();
         reveal.Click += (_, _) => OpenSelection(revealFile);
         copyText.Click += (_, _) => CopySelectedText(writeClipboard);
@@ -138,6 +144,11 @@ sealed class TransferWindow : Form
             {
                 e.SuppressKeyPress = true;
                 search.Clear();
+            }
+            else if (e.KeyData == (Keys.Control | Keys.Shift | Keys.V) && !search.Focused && sendClipboard.Enabled)
+            {
+                e.SuppressKeyPress = true;
+                sendClipboard.PerformClick();
             }
         };
         ConfigureTransferMenu(revealFile, writeClipboard);
@@ -361,7 +372,7 @@ sealed class TransferWindow : Form
     void UpdateActions()
     {
         bool paired = devices.Length > 0;
-        send.Enabled = folder.Enabled = HasReceiver && !copying;
+        send.Enabled = folder.Enabled = sendClipboard.Enabled = HasReceiver && !copying;
         pair.Text = paired ? "Paired iPhones…" : "Pair iPhone…";
         cancel.Text = Selection switch
         {
@@ -559,6 +570,33 @@ sealed class TransferWindow : Form
         string size = bytes >= 1024 * 1024 ? $"{bytes / 1048576d:N1} MB"
             : bytes >= 1024 ? $"{bytes / 1024d:N1} KB" : $"{bytes:N0} B";
         transfers.Items.Add(new ListViewItem([name, status, phone, size, date]) { Tag = value });
+    }
+
+    async Task QueueClipboard(Func<string> readClipboard)
+    {
+        if (copying || !HasReceiver) return;
+        try
+        {
+            var text = readClipboard();
+            if (text.Length == 0)
+            {
+                feedback.Text = "Copy text or a link first.";
+                return;
+            }
+            var recipient = PhoneWindows.Select(hub, this);
+            if (recipient == null) return;
+            copying = true;
+            feedback.Text = "Preparing clipboard text…";
+            UpdateActions();
+            await Task.Run(() => hub.EnqueueClipboardText(text, recipient));
+            if (!IsDisposed) feedback.Text = $"Queued clipboard text for {recipient.Name}.";
+        }
+        catch (Exception error) { if (!IsDisposed) feedback.Text = error.Message; }
+        finally
+        {
+            copying = false;
+            if (!IsDisposed) RefreshTransfers();
+        }
     }
 
     async Task QueueFiles(string[] paths)

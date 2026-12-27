@@ -141,17 +141,10 @@ static class Program
             Clipboard.SetText(ReceivedText.Read(file.FullName));
         }));
         menu.Items.Add("Send clipboard text",null,(_,_)=>Attempt(()=>{
-            if(!Clipboard.ContainsText()) throw new Exception("Copy text or a link first.");
+            var text = Clipboard.GetText();
+            if (text.Length == 0) throw new InvalidOperationException("Copy text or a link first.");
             var recipient = PhoneWindows.Select(hub);
-            if (recipient == null) return;
-            var tempText=Directory.CreateTempSubdirectory("RelayText");
-            var path=Path.Combine(tempText.FullName,"Clipboard.txt");
-            try
-            {
-                File.WriteAllText(path,Clipboard.GetText());
-                hub.Enqueue(path, recipient, "text");
-            }
-            finally { tempText.Delete(true); }
+            if (recipient != null) hub.EnqueueClipboardText(text, recipient);
         }));
         menu.Items.Add("Enable sign-in startup and Explorer menu",null,(_,_)=>Attempt(()=>{
             var exe="\""+Environment.ProcessPath+"\"";

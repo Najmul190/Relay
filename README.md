@@ -14,6 +14,8 @@ Select a received file and choose **Show in Explorer**, or press Enter with the 
 
 Use **Show** to filter the Windows list. **Pending** includes paused deliveries and staged copies from removed phones. **Received** shows files saved on the PC, and **History** shows sent, cancelled and failed attempts. Use **Search filenames** or press Ctrl+F to narrow the selected view. Clear the field to restore that view.
 
+Choose **Send clipboard** in the transfer window to queue copied text or a link. Ctrl+Shift+V also works in the transfer window when the filename search field is out of focus.
+
 Use the tray menu to enable startup and Explorer integration. This is opt-in and reversible from the same menu. Windows 11 lists the send action under Show more options. The PC queues a local copy of each file and turns folders into ZIPs. Allow space for the copies. Open Relay on your iPhone to collect them into Files → On My iPhone → Relay.
 
 ## iPhone

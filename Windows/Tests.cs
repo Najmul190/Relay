@@ -11,6 +11,7 @@ static class Tests
     public static void Window(string? screenshot)
     {
         TestExternalQueueUpdates();
+        TestClipboardSending();
         var root = Directory.CreateTempSubdirectory("RelayWindowTest");
         try
         {
@@ -327,6 +328,42 @@ static class Tests
             catch (InvalidOperationException error) when (error.Message.Contains("no longer available")) { rejected = true; }
             if (!rejected || File.Exists(staged))
                 throw new InvalidOperationException("A stale restoration action must not recreate a cancelled delivery.");
+            window.Close();
+        }
+        finally { root.Delete(true); }
+    }
+
+    static void TestClipboardSending()
+    {
+        var root = Directory.CreateTempSubdirectory("RelayClipboardWindowTest");
+        try
+        {
+            var hub = new Hub(Path.Combine(root.FullName, "profile"), Path.Combine(root.FullName, "inbox"));
+            File.WriteAllText(Path.Combine(hub.Root, "phone"), Hub.Digest(new string('a', 64)));
+            const string copied = "A résumé link\r\nhttps://example.test/relay";
+            string clipboard = copied;
+            int reads = 0;
+            using var window = new TransferWindow(hub, _ => throw new InvalidOperationException("Already paired"),
+                getClipboardText: () => { reads++; return clipboard; });
+            window.Show();
+            var sendClipboard = window.Controls[0].Controls.OfType<FlowLayoutPanel>()
+                .SelectMany(panel => panel.Controls.OfType<Button>()).Single(button => button.Text == "Send clipboard");
+            if (reads != 0 || !sendClipboard.Enabled)
+                throw new InvalidOperationException("Opening the transfer window must not read the clipboard.");
+            sendClipboard.PerformClick();
+            clipboard = "The clipboard changed after clicking Send";
+            WaitForWindow(() => sendClipboard.Enabled && hub.PendingDeliveries().Length == 1,
+                "Sending clipboard text should add a queued delivery.");
+            var delivery = hub.PendingDeliveries().Single();
+            if (reads != 1 || delivery.Item.Name != "Clipboard.txt" || delivery.Item.Kind != "text" ||
+                File.ReadAllText(Path.Combine(hub.Queue, delivery.Item.Id.ToString())) != copied ||
+                delivery.Phone.Id != hub.Phones().Single().Id)
+                throw new InvalidOperationException("Relay should queue the exact clipboard snapshot for the paired phone.");
+            clipboard = "";
+            sendClipboard.PerformClick();
+            if (reads != 2 || hub.PendingDeliveries().Length != 1 || !window.Controls[0].Controls.OfType<Label>()
+                .Any(label => label.Text == "Copy text or a link first."))
+                throw new InvalidOperationException("An empty clipboard should show guidance without adding a delivery.");
             window.Close();
         }
         finally { root.Delete(true); }

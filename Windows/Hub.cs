@@ -513,6 +513,18 @@ class Hub
         else EnqueueAttempt(id, source, recipient, kind);
     }
 
+    public void EnqueueClipboardText(string text, TrustedPhone recipient)
+    {
+        var temp = Directory.CreateTempSubdirectory("RelayText");
+        try
+        {
+            var path = Path.Combine(temp.FullName, "Clipboard.txt");
+            File.WriteAllText(path, text);
+            Enqueue(path, recipient, "text");
+        }
+        finally { temp.Delete(true); }
+    }
+
     void EnqueueAttempt(Guid id, string source, TrustedPhone recipient, string kind)
     {
         try
