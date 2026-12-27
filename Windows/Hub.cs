@@ -247,8 +247,25 @@ class Hub
             failedSends.Remove(id);
             Directory.CreateDirectory(history);
             File.SetLastWriteTimeUtc(meta, DateTime.UtcNow);
-            File.Move(meta, Path.Combine(history, $"{id}.{owner}.{status}.json"), overwrite: true);
-            File.Delete(path);
+            var archived = Path.Combine(history, $"{id}.{owner}.{status}.json");
+            File.Move(meta, archived, overwrite: true);
+            try
+            {
+                if (File.Exists(path))
+                {
+                    var attributes = File.GetAttributes(path);
+                    if (attributes.HasFlag(FileAttributes.ReadOnly))
+                        File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+                    File.Delete(path);
+                }
+            }
+            catch
+            {
+                // A scanner or another local reader can temporarily lock the
+                // payload. Keep its queue record visible so removal can be retried.
+                if (File.Exists(path)) File.Move(archived, meta);
+                throw;
+            }
         }
         return true;
     }

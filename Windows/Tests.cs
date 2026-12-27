@@ -331,13 +331,22 @@ static class Tests
         Check(File.ReadAllText(saved) == "abcdef");
         Check(File.ReadAllText(saved + ":Zone.Identifier").Contains("ZoneId=3"));
         Check(hub.UndeliveredCopies().Single().Item.Id == item.Id);
-        File.WriteAllText(Path.Combine(hub.Queue, item.Id.ToString()), "ABCDEF");
+        var queuedPayload = Path.Combine(hub.Queue, item.Id.ToString());
+        File.WriteAllText(queuedPayload, "ABCDEF");
         bool failedIntegrity = false;
         try { hub.SaveUndeliveredCopy(unclaimed, export); }
         catch (IOException error) when (error.Message.Contains("integrity check")) { failedIntegrity = true; }
         Check(failedIntegrity && Directory.GetFiles(export).Length == 2);
+        using (File.Open(queuedPayload, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            bool locked = false;
+            try { hub.DiscardUndeliveredCopy(unclaimed); }
+            catch (IOException) { locked = true; }
+            Check(locked && hub.UndeliveredCopies().Single().Item.Id == item.Id);
+        }
+        File.SetAttributes(queuedPayload, File.GetAttributes(queuedPayload) | FileAttributes.ReadOnly);
         hub.DiscardUndeliveredCopy(unclaimed);
-        Check(hub.UndeliveredCopies().Length == 0 && !File.Exists(Path.Combine(hub.Queue, item.Id.ToString())));
+        Check(hub.UndeliveredCopies().Length == 0 && !File.Exists(queuedPayload));
         Check(File.ReadAllText(saved) == "abcdef" && File.ReadAllText(file) == "abcdef");
         var zip=(await client.GetFromJsonAsync<Item[]>("/queue"))!.Single();
         Check(zip.Name=="inbox.zip");
