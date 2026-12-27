@@ -586,6 +586,45 @@ final class RelayTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testLongDuplicateNameFitsWithoutCuttingUnicodeOrOverwritingExistingFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let inbox = root.appendingPathComponent("inbox")
+        let staging = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); Stub.respond(using: nil) }
+
+        let stem = String(repeating: "a", count: 246)
+        let name = stem + "🟢.txt"
+        let original = inbox.appendingPathComponent(name)
+        let second = inbox.appendingPathComponent(stem + " (2).txt")
+        try Data("Original file".utf8).write(to: original)
+        try Data("Existing second file".utf8).write(to: second)
+        let id = UUID().uuidString
+        let manifest = try JSONSerialization.data(withJSONObject: [
+            ["id": id, "size": 3, "name": name, "kind": "file",
+             "sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"]
+        ])
+        let acknowledgements = OSAllocatedUnfairLock(initialState: 0)
+        Stub.respond { request in
+            if request.url?.path == "/queue" { return Reply(status: 200, data: manifest) }
+            if request.httpMethod == "DELETE" {
+                acknowledgements.withLock { $0 += 1 }
+                return Reply(status: 200)
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=0-2")
+            return Reply(status: 206, data: Data("abc".utf8), headers: ["Content-Range": "bytes 0-2/3"])
+        }
+        let count = try await transfer().collect(into: inbox, staging: staging) { _ in }
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "Original file")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "Existing second file")
+        XCTAssertEqual(try String(contentsOf: inbox.appendingPathComponent(stem + " (3).txt"), encoding: .utf8), "abc")
+        XCTAssertEqual(acknowledgements.withLock { $0 }, 1)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+    }
+
+    @MainActor
     func testRetryAcknowledgesAFileAlreadyMovedWithoutDownloadingItAgain() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let inbox = root.appendingPathComponent("inbox")

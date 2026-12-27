@@ -501,7 +501,7 @@ final class Transfer {
         let items = try JSONDecoder().decode([Item].self, from: manifest)
         var pending = Set<UUID>()
         for item in items {
-            guard let id = UUID(uuidString: item.id), !item.name.contains("/"),
+            guard let id = UUID(uuidString: item.id), !item.name.contains("/"), !item.name.contains("\0"),
                   !["", ".", ".."].contains(item.name), item.size >= 0 else { throw Failure("Invalid file metadata.") }
             pending.insert(id)
         }
@@ -563,17 +563,8 @@ final class Transfer {
                     try fm.removeItem(at: partial)
                     throw Failure("The download of \(item.name) could not be verified. Check for deliveries again to download a fresh copy.")
                 }
-                let original = docs.appendingPathComponent(item.name)
-                var dest = original
-                var suffix = 2
-                while fm.fileExists(atPath: dest.path) {
-                    let stem = original.deletingPathExtension().lastPathComponent
-                    dest = docs.appendingPathComponent("\(stem) (\(suffix))")
-                    if !original.pathExtension.isEmpty { dest.appendPathExtension(original.pathExtension) }
-                    suffix += 1
-                }
                 try Data().write(to: marker, options: .atomic)
-                try fm.moveItem(at:partial,to:dest)
+                try moveDownload(partial, named: item.name, into: docs)
             }
             // Acknowledgement is idempotent for this delivery. Its receipt
             // stays in place until the PC confirms the delete.
@@ -583,6 +574,42 @@ final class Transfer {
             collected += 1
         }
         return collected
+    }
+
+    private func moveDownload(_ partial: URL, named name: String, into docs: URL) throws {
+        let probedLimit = docs.withUnsafeFileSystemRepresentation { path in
+            path.map { pathconf($0, _PC_NAME_MAX) } ?? -1
+        }
+        let maximumBytes = probedLimit > 0 ? probedLimit : 255
+        let component = name as NSString
+        let ext = component.pathExtension.isEmpty ? "" : "." + component.pathExtension
+        let fm = FileManager.default
+        var number = 1
+        while true {
+            try Task.checkCancellation()
+            let suffix = number == 1 ? "" : " (\(number))"
+            let filename: String
+            if number == 1 && name.utf8.count <= maximumBytes {
+                filename = name
+            } else {
+                let keepExtension = ext.utf8.count + suffix.utf8.count < maximumBytes
+                let ending = suffix + (keepExtension ? ext : "")
+                let stem = keepExtension ? component.deletingPathExtension : name
+                var remaining = maximumBytes - ending.utf8.count
+                let prefix = stem.prefix { character in
+                    remaining -= String(character).utf8.count
+                    return remaining >= 0
+                }
+                filename = (prefix.isEmpty || prefix == "." || prefix == ".." ? "_" : String(prefix)) + ending
+            }
+            do {
+                try fm.moveItem(at: partial, to: docs.appendingPathComponent(filename))
+                return
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                // Files can add a name to Documents while Relay is open.
+                number += 1
+            }
+        }
     }
 
     private func discardStaleDownloads(in staging: URL, pending: Set<UUID>) {
